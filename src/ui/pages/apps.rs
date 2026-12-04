@@ -4,9 +4,11 @@
 use crownos_config::system::{self, DeveloperTool};
 use crownui::prelude::{Cx, Signal, Styled, View, hstack, vstack};
 
-use crate::oobe::{AndroidApps, Browser, WindowsApps};
+use crate::oobe::{AndroidApps, Browser, Gaming, WindowsApps};
 use crate::ui::Wizard;
-use crate::ui::components::{Mark, OptionLine, RowSize, app_icon, app_icons, option_row};
+use crate::ui::components::{
+    Mark, OptionLine, RowSize, app_icon, app_icons, glyph, icon_tile, option_row,
+};
 use crate::ui::layout::{PageParts, back_pill, caption, muted, next_pill};
 
 const BROWSER_ORDER: [Browser; 4] = [
@@ -54,6 +56,7 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
             .is_some_and(|context| context.snapshot.android_available)
     });
     let mut platform_cards = vec![windows_apps_card(cx, wizard).boxed()];
+    platform_cards.push(gaming_card(cx, wizard).boxed());
     if android_available {
         platform_cards.push(android_apps_card(cx, wizard).boxed());
         platform_cards.push(google_play_card(cx, wizard).boxed());
@@ -146,6 +149,29 @@ fn windows_apps_card(cx: &mut Cx, wizard: Signal<Wizard>) -> impl View + use<> {
                 wizard.set_windows_apps(match wizard.windows_apps {
                     WindowsApps::Enabled => WindowsApps::Disabled,
                     WindowsApps::Disabled => WindowsApps::Enabled,
+                });
+            });
+        },
+    ))
+}
+
+/// Turns the CachyOS gaming packages on or off.
+fn gaming_card(cx: &mut Cx, wizard: Signal<Wizard>) -> impl View + use<> {
+    let chosen =
+        cx.memo(move |runtime| wizard.with(runtime, |wizard| wizard.gaming == Gaming::Enabled));
+    card(option_row(
+        OptionLine::new("Gaming", "Steam, Heroic, Lutris"),
+        RowSize::Compact,
+        icon_tile(glyph::GAMEPAD, 50.0, 24.0, move |runtime| {
+            chosen.get(runtime)
+        }),
+        Mark::Checkbox,
+        chosen,
+        move |cx| {
+            wizard.update(cx, |wizard| {
+                wizard.set_gaming(match wizard.gaming {
+                    Gaming::Enabled => Gaming::Disabled,
+                    Gaming::Disabled => Gaming::Enabled,
                 });
             });
         },

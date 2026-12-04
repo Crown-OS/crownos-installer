@@ -8,7 +8,7 @@ use crate::engine::exec::{Event, Mode, Secrets};
 use crate::engine::plan::{IsoInput, Plan, PlanInput, Refusal, plan, plan_iso};
 use crate::engine::probe::Disk;
 use crate::network::Network;
-use crate::oobe::{AndroidApps, Browser, DeveloperTools, WindowsApps};
+use crate::oobe::{AndroidApps, Browser, DeveloperTools, Gaming, WindowsApps};
 use crate::provenance::Provenance;
 
 use super::editor::{PartitionAction, Row};
@@ -42,6 +42,8 @@ pub struct Wizard {
     pub model_source: ModelSource,
     /// Whether the new system sets up Wine on its first boot that is online.
     pub windows_apps: WindowsApps,
+    /// Whether the new system gets the CachyOS gaming packages.
+    pub gaming: Gaming,
     /// The web browser the new system uses.
     pub browser: Browser,
     /// The developer tools the new system downloads after its first boot.
@@ -83,6 +85,7 @@ impl Wizard {
         let windows_apps = install
             .map(|install| install.windows_apps)
             .unwrap_or_default();
+        let gaming = install.map(|install| install.gaming).unwrap_or_default();
         let browser = install.map(|install| install.browser).unwrap_or_default();
         let developer_tools = install
             .map(|install| install.developer_tools)
@@ -96,6 +99,7 @@ impl Wizard {
             target,
             ai_level,
             windows_apps,
+            gaming,
             browser,
             developer_tools,
             android_apps,
@@ -135,6 +139,7 @@ impl Wizard {
             ai_level: AiLevel::default(),
             model_source: ModelSource::default(),
             windows_apps: WindowsApps::default(),
+            gaming: Gaming::default(),
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
             android_apps: AndroidApps::default(),
@@ -284,6 +289,7 @@ impl Wizard {
                 oobe.install.ai_features = self.ai_level.features();
                 oobe.install.ai_level = Some(self.ai_level);
                 oobe.install.windows_apps = self.windows_apps;
+                oobe.install.gaming = self.gaming;
                 oobe.install.browser = self.browser;
                 oobe.install.developer_tools = self.developer_tools;
                 oobe.install.android_apps = self.android_apps;
@@ -309,6 +315,11 @@ impl Wizard {
 
     pub fn set_windows_apps(&mut self, windows_apps: WindowsApps) {
         self.windows_apps = windows_apps;
+        self.restage_plan();
+    }
+
+    pub fn set_gaming(&mut self, gaming: Gaming) {
+        self.gaming = gaming;
         self.restage_plan();
     }
 
@@ -351,6 +362,7 @@ impl Wizard {
             edits: self.editor.ops.clone(),
             ai_level: self.ai_level,
             windows_apps: self.windows_apps,
+            gaming: self.gaming,
             browser: self.browser,
             developer_tools: self.developer_tools,
             android_apps: self.android_apps,

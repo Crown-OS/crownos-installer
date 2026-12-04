@@ -135,6 +135,10 @@ pub struct Install {
     /// Absent in payloads written before the option existed.
     #[serde(default, skip_serializing_if = "WindowsApps::is_disabled")]
     pub windows_apps: WindowsApps,
+    /// Whether the CachyOS gaming packages are installed. Absent in payloads
+    /// written before the option existed.
+    #[serde(default, skip_serializing_if = "Gaming::is_disabled")]
+    pub gaming: Gaming,
     /// The web browser to install and make the default. Absent in payloads
     /// written before the choice existed, which means Chromium.
     #[serde(default, skip_serializing_if = "Browser::is_default")]
@@ -187,6 +191,22 @@ pub enum WindowsApps {
 }
 
 impl WindowsApps {
+    fn is_disabled(&self) -> bool {
+        *self == Self::Disabled
+    }
+}
+
+/// Whether the CachyOS gaming packages (Proton, Steam, Lutris, Heroic,
+/// gamescope and friends) are installed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gaming {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+impl Gaming {
     fn is_disabled(&self) -> bool {
         *self == Self::Disabled
     }
@@ -451,6 +471,7 @@ mod tests {
                 ai_features: crate::oobe::AiFeatures::Disabled,
                 ai_level: None,
                 windows_apps: crate::oobe::WindowsApps::Disabled,
+                gaming: crate::oobe::Gaming::Disabled,
                 browser: Browser::Chromium,
                 developer_tools: DeveloperTools::default(),
                 android_apps: crate::oobe::AndroidApps::Disabled,

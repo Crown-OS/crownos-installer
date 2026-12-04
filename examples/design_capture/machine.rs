@@ -337,6 +337,7 @@ pub fn windows_context_shifted(auto_install: bool, shift: u64) -> Context {
             ai_features: AiFeatures::Disabled,
             ai_level: None,
             windows_apps: WindowsApps::Disabled,
+            gaming: crate::oobe::Gaming::Disabled,
             android_apps: AndroidApps::Disabled,
             browser: Browser::Chromium,
             developer_tools: DeveloperTools::default(),

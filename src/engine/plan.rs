@@ -62,7 +62,7 @@ use std::fmt;
 use crownos_config::system::SetupConfig;
 
 use crate::oobe::{
-    AiFeatures, AndroidApps, Browser, DeveloperTools, Locale, Oobe, StagingKind, SwapPlan,
+    AiFeatures, AndroidApps, Browser, DeveloperTools, Gaming, Locale, Oobe, StagingKind, SwapPlan,
     UserAccount, WindowsApps,
 };
 use crate::util::cpuinfo::Microarch;
@@ -1607,6 +1607,13 @@ fn system_steps(
             online_packages.push(package.to_owned());
         }
     }
+    if oobe.install.gaming == Gaming::Enabled {
+        for package in base::GAMING_PACKAGES {
+            if !online_packages.iter().any(|listed| listed == package) {
+                online_packages.push((*package).to_owned());
+            }
+        }
+    }
     let mut steps = vec![
         Step::InstallBaseSystem {
             root: root.clone(),
@@ -1864,6 +1871,7 @@ pub struct IsoInput<'a> {
     pub edits: Vec<super::disks::DiskOp>,
     pub ai_level: AiLevel,
     pub windows_apps: WindowsApps,
+    pub gaming: Gaming,
     pub browser: Browser,
     pub developer_tools: DeveloperTools,
     pub android_apps: AndroidApps,
@@ -2094,6 +2102,7 @@ fn synthesize_oobe(
             ai_features: input.ai_level.features(),
             ai_level: Some(input.ai_level),
             windows_apps: input.windows_apps,
+            gaming: input.gaming,
             browser: input.browser,
             developer_tools: input.developer_tools,
             android_apps: input.android_apps,
@@ -2189,6 +2198,7 @@ mod tests {
                 ai_features: crate::oobe::AiFeatures::Disabled,
                 ai_level: None,
                 windows_apps: crate::oobe::WindowsApps::Disabled,
+                gaming: crate::oobe::Gaming::Disabled,
                 browser: crate::oobe::Browser::Chromium,
                 developer_tools: crate::oobe::DeveloperTools::default(),
                 android_apps: crate::oobe::AndroidApps::Disabled,
@@ -3033,6 +3043,7 @@ mod tests {
             accelerators: Vec::new(),
             ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
+            gaming: Gaming::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
             android_apps: AndroidApps::Disabled,
@@ -3056,6 +3067,7 @@ mod tests {
             edits: target.edits,
             ai_level: target.ai_level,
             windows_apps: target.windows_apps,
+            gaming: target.gaming,
             browser: target.browser,
             developer_tools: target.developer_tools,
             android_apps: target.android_apps,
@@ -3077,6 +3089,7 @@ mod tests {
         accelerators: Vec<crate::util::pci::Accelerator>,
         ai_level: AiLevel,
         windows_apps: WindowsApps,
+        gaming: Gaming,
         browser: Browser,
         developer_tools: DeveloperTools,
         android_apps: AndroidApps,
@@ -3319,6 +3332,7 @@ mod tests {
             edits: Vec::new(),
             ai_level: AiLevel::Advanced,
             windows_apps: WindowsApps::Disabled,
+            gaming: Gaming::Disabled,
             android_apps: AndroidApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
@@ -3532,6 +3546,24 @@ mod tests {
         assert!(enables_it(
             iso_plan_with(|target| target.windows_apps = WindowsApps::Enabled).expect("a plan")
         ));
+    }
+
+    #[test]
+    fn gaming_packages_are_installed_online_only_when_asked() {
+        let installs = |plan: Plan, package: &str| {
+            plan.steps.iter().any(|step| match step {
+                Step::InstallOnlinePackages { packages, .. } => {
+                    packages.iter().any(|listed| listed == package)
+                }
+                _ => false,
+            })
+        };
+        let without = iso_plan_with(|_| {}).expect("a plan");
+        assert!(!installs(without, "cachyos-gaming-meta"));
+        let with = iso_plan_with(|target| target.gaming = Gaming::Enabled).expect("a plan");
+        for package in base::GAMING_PACKAGES {
+            assert!(installs(with.clone(), package), "{package}");
+        }
     }
 
     fn setup_config_of(plan: &Plan) -> Option<SetupConfig> {
@@ -3806,6 +3838,7 @@ mod tests {
             edits: Vec::new(),
             ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
+            gaming: Gaming::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
             android_apps: AndroidApps::Disabled,
@@ -3844,6 +3877,7 @@ mod tests {
             edits: Vec::new(),
             ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
+            gaming: Gaming::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
             android_apps: AndroidApps::Disabled,
@@ -3883,6 +3917,7 @@ mod tests {
             edits,
             ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
+            gaming: Gaming::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
             android_apps: AndroidApps::Disabled,
@@ -3926,6 +3961,7 @@ mod tests {
             edits: Vec::new(),
             ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
+            gaming: Gaming::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
             android_apps: AndroidApps::Disabled,
