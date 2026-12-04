@@ -1,0 +1,9 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Icon/gamepad">
+<path id="Vector" d="M6 11H10" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#D4D4D8"/>
+<path id="Vector_2" d="M8 9V13" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#D4D4D8"/>
+<path id="Vector_3" d="M15 12H15.01" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#D4D4D8"/>
+<path id="Vector_4" d="M18 10H18.01" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#D4D4D8"/>
+<path id="Vector_5" d="M17.32 5.07199C15.58 3.33199 12.68 3.33199 10.94 5.07199L6.5 9.51199C4.76 11.252 4.76 14.152 6.5 15.892C8.24 17.632 11.14 17.632 12.88 15.892L17.32 11.452C19.06 9.71199 19.06 6.81199 17.32 5.07199Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#D4D4D8"/>
+</g>
+</svg>

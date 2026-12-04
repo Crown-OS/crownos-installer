@@ -38,6 +38,7 @@ pub(super) fn payload_context(user: Option<UserAccount>, auto_install: bool) -> 
             ai_features: crate::oobe::AiFeatures::Disabled,
             ai_level: None,
             windows_apps: crate::oobe::WindowsApps::Disabled,
+            gaming: crate::oobe::Gaming::Disabled,
             browser: crate::oobe::Browser::Chromium,
             developer_tools: crate::oobe::DeveloperTools::default(),
             android_apps: crate::oobe::AndroidApps::Disabled,

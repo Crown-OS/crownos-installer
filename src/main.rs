@@ -391,6 +391,7 @@ fn print_plan(startup: Result<ui::Context, ui::Blocker>) -> ExitCode {
                 edits: Vec::new(),
                 ai_level: oobe::AiLevel::Advanced,
                 windows_apps: oobe::WindowsApps::Enabled,
+                gaming: oobe::Gaming::Enabled,
                 browser: oobe::Browser::default(),
                 developer_tools: oobe::DeveloperTools::default(),
                 android_apps: oobe::AndroidApps::Enabled { google_play: true },

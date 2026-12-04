@@ -14,7 +14,7 @@ use crate::engine::ai_level::AiLevel;
 use crate::engine::exec::{Event, Mode, Secrets, execute};
 use crate::engine::plan::{Account, IsoInput, Plan, Step, plan_iso};
 use crate::engine::probe::RealSystem;
-use crate::oobe::{AiFeatures, AndroidApps, Browser, DeveloperTools, Locale, WindowsApps};
+use crate::oobe::{AiFeatures, AndroidApps, Browser, DeveloperTools, Gaming, Locale, WindowsApps};
 use crate::ui;
 
 /// The line a successful run ends with, which the install test waits for.
@@ -37,6 +37,8 @@ pub struct Config {
     pub ai_level: Option<AiLevel>,
     #[serde(default)]
     pub windows_apps: WindowsApps,
+    #[serde(default)]
+    pub gaming: Gaming,
     #[serde(default)]
     pub browser: Browser,
     #[serde(default)]
@@ -83,6 +85,7 @@ fn plan_for(context: &ui::Context, config: &Config) -> Result<Plan> {
         edits: Vec::new(),
         ai_level: config.ai_level.unwrap_or_else(|| config.ai_features.into()),
         windows_apps: config.windows_apps,
+        gaming: config.gaming,
         browser: config.browser,
         developer_tools: config.developer_tools,
         android_apps: config.android_apps,

@@ -21,6 +21,7 @@ pub const CLOUD: &str = include_str!("../../../assets/icons/cloud.svg");
 pub const FEATURE_INCLUDED: &str = include_str!("../../../assets/icons/feature_included.svg");
 /// A feature an AI level leaves out.
 pub const FEATURE_EXCLUDED: &str = include_str!("../../../assets/icons/feature_excluded.svg");
+pub const GAMEPAD: &str = include_str!("../../../assets/icons/gamepad.svg");
 pub const HARD_DRIVE: &str = include_str!("../../../assets/icons/hard_drive.svg");
 pub const LOCK: &str = include_str!("../../../assets/icons/lock.svg");
 /// AI that stays on this machine.
