@@ -76,12 +76,40 @@ const RECOVER_FINISH_SERVICE: &str = "crownos-recover-finish.service";
 /// the verification script reports it because the install test asserts it.
 const UPDATE_SERVICE: &str = "crownos-updated.service";
 
+/// The kernel options Easy Anti-Cheat Linux v2 checks the boot chain for:
+/// lockdown in integrity mode, enforced module signatures, the BPF LSM,
+/// kexec off and the IOMMU on (the same list CachyOS's `eac-setup` uses).
+/// They go on the EAC entry only: the normal entry keeps loading DKMS
+/// modules (NVIDIA, VirtualBox, ...) that no locally enrolled key lets EAC
+/// accept, and the EAC entry is where a signed kernel is booted from.
+pub const EAC_KERNEL_ARGS: &str = "lockdown=integrity lsm=landlock,lockdown,yama,integrity,bpf iommu.passthrough=0 intel_iommu=on module.sig_enforce=1 sysctl.kernel.kexec_load_disabled=1";
+
+/// The EAC entry's title. It comes after the plain entry, so
+/// `default_selection \"CrownOS\"` still boots the normal system; the EAC
+/// entry is picked from the menu a held key reveals.
+const EAC_ENTRY_LABEL: &str = "CrownOS (Easy Anti-Cheat)";
+
+/// The certificate the CrownOS signing key is enrolled from, shipped by
+/// crownos-base. Best effort: without Secure Boot the install works exactly
+/// as before, and EAC simply stays unavailable until a key is enrolled.
+const MOK_CERT: &str = "/usr/share/crownos-mok/MOK.crt";
+
+/// MokManager, from the `shim` package. rEFInd's `mok_tool` runs it from its
+/// own directory, where the enrollment queued with [`MOK_CERT`] is finished.
+const MOK_MANAGER: &str = "/usr/share/shim/mmx64.efi";
+
+/// The one-time password the enrollment below is queued with, entered once in
+/// MokManager on the next boot to finish enrolling the key. The password
+/// protects only the queueing, not the key, so a fixed one is fine here.
+const MOK_ONETIME_PASSWORD: &str = "crownos";
+
 /// `timeout -1` boots the default at once and shows the menu only while a key
 /// is held. The ESP's kernel directories are not scanned, so the only CrownOS
-/// entries are the one below and the rollback entry crownos-updated includes.
-/// The include comes after the CrownOS entry: `default_selection` selects the
-/// first entry whose title contains "CrownOS", and the rollback title does too.
-/// A `"` in the command line is doubled, as rEFInd reads it in a quoted token.
+/// entries are the two below and the rollback entry crownos-updated includes.
+/// The include comes after both entries: `default_selection` selects the
+/// first entry whose title contains "CrownOS", and the EAC and rollback
+/// titles do too. `mok_tool` offers MokManager when it is on the ESP. A `"`
+/// in the command line is doubled, as rEFInd reads it in a quoted token.
 pub fn refind_conf(kernel_cmdline: &str) -> String {
     let quoted_cmdline = kernel_cmdline.replace('"', "\"\"");
     format!(
@@ -91,13 +119,19 @@ use_nvram false
 scanfor manual,internal,external
 scan_all_linux_kernels false
 dont_scan_dirs {ESP_CROWNOS_DIR},{ESP_ROLLBACK_DIR}
-showtools shutdown,reboot,firmware
+showtools shutdown,reboot,firmware,mok_tool
 default_selection \"CrownOS\"
 
 menuentry \"CrownOS\" {{
     loader /{ESP_CROWNOS_DIR}/vmlinuz-{KERNEL}
     initrd /{ESP_CROWNOS_DIR}/initramfs-{KERNEL}.img
     options \"{quoted_cmdline}\"
+}}
+
+menuentry \"{EAC_ENTRY_LABEL}\" {{
+    loader /{ESP_CROWNOS_DIR}/vmlinuz-{KERNEL}
+    initrd /{ESP_CROWNOS_DIR}/initramfs-{KERNEL}.img
+    options \"{quoted_cmdline} {EAC_KERNEL_ARGS}\"
 }}
 
 include {ROLLBACK_CONF}
@@ -162,6 +196,28 @@ pub fn install_bootloader(
             path: format!("{root}/etc/crownos-root-partuuid"),
             contents: format!("{root_partuuid}\n"),
         },
+    ]);
+    // Easy Anti-Cheat: MokManager goes beside rEFInd, where `mok_tool` finds
+    // it, and the CrownOS signing key is queued for enrollment with a
+    // one-time password. Both are best effort: on a machine without the
+    // shim package or without writable EFI variables the install is still
+    // complete, it simply has no EAC boot path yet.
+    commands.extend([
+        Cmd::best_effort(Cmd::chroot(
+            root,
+            "install",
+            &["-Dm644", MOK_MANAGER, &format!("{esp_rel}/{REFIND_DIR}/mmx64.efi")],
+        )),
+        Cmd::best_effort(Cmd::chroot(
+            root,
+            "sh",
+            &[
+                "-c",
+                &format!(
+                    "printf '%s\\n%s\\n' {MOK_ONETIME_PASSWORD} {MOK_ONETIME_PASSWORD} | mokutil --import {MOK_CERT}"
+                ),
+            ],
+        )),
     ]);
     commands
 }
@@ -297,7 +353,7 @@ mod tests {
              scanfor manual,internal,external\n\
              scan_all_linux_kernels false\n\
              dont_scan_dirs EFI/CrownOS,EFI/CrownOS/rollback\n\
-             showtools shutdown,reboot,firmware\n\
+             showtools shutdown,reboot,firmware,mok_tool\n\
              default_selection \"CrownOS\"\n\
              \n\
              menuentry \"CrownOS\" {\n\
@@ -306,8 +362,36 @@ mod tests {
              \x20   options \"root=PARTUUID=x rw\"\n\
              }\n\
              \n\
+             menuentry \"CrownOS (Easy Anti-Cheat)\" {\n\
+             \x20   loader /EFI/CrownOS/vmlinuz-linux-cachyos\n\
+             \x20   initrd /EFI/CrownOS/initramfs-linux-cachyos.img\n\
+             \x20   options \"root=PARTUUID=x rw lockdown=integrity \
+             lsm=landlock,lockdown,yama,integrity,bpf iommu.passthrough=0 \
+             intel_iommu=on module.sig_enforce=1 sysctl.kernel.kexec_load_disabled=1\"\n\
+             }\n\
+             \n\
              include crownos-rollback.conf\n"
         );
+    }
+
+    #[test]
+    fn the_eac_entry_carries_the_required_kernel_options() {
+        let conf = refind_conf(CMDLINE);
+        for option in [
+            "lockdown=integrity",
+            "lsm=landlock,lockdown,yama,integrity,bpf",
+            "iommu.passthrough=0",
+            "intel_iommu=on",
+            "module.sig_enforce=1",
+            "sysctl.kernel.kexec_load_disabled=1",
+        ] {
+            assert!(conf.contains(option), "{option} missing from {conf}");
+        }
+        // The plain entry stays the default: it comes first, and neither it
+        // nor the rollback entry carries the EAC options.
+        let eac = conf.find(EAC_ENTRY_LABEL).unwrap();
+        assert!(conf.find("menuentry \"CrownOS\"").unwrap() < eac);
+        assert!(conf[..eac].matches("lockdown=integrity").count() == 0);
     }
 
     #[test]
@@ -316,6 +400,24 @@ mod tests {
             refind_conf("root=PARTUUID=x rw dyndbg=\"file x.c +p\"")
                 .contains("    options \"root=PARTUUID=x rw dyndbg=\"\"file x.c +p\"\"\"\n")
         );
+    }
+
+    #[test]
+    fn mok_manager_and_the_key_enrollment_are_best_effort() {
+        for origin in [EspOrigin::Created, EspOrigin::Shared] {
+            let commands = bootloader(origin);
+            let mok_manager = commands
+                .iter()
+                .find(|command| command.to_string().contains("mmx64.efi"))
+                .expect("no MokManager copy");
+            assert!(matches!(mok_manager, Cmd::BestEffort(_)), "{mok_manager}");
+            let import = commands
+                .iter()
+                .find(|command| command.to_string().contains("mokutil --import"))
+                .expect("no MOK import");
+            assert!(matches!(import, Cmd::BestEffort(_)), "{import}");
+            assert!(import.to_string().contains(MOK_CERT), "{import}");
+        }
     }
 
     #[test]
