@@ -1,6 +1,5 @@
 //! Small helpers with no installer knowledge in them.
 
-pub mod cpuinfo;
 pub mod fstab;
 pub mod manifest;
 pub mod meminfo;

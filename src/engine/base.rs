@@ -1,12 +1,10 @@
 //! The Arch Linux base CrownOS is layered on: how it and the CrownOS desktop get
 //! onto the disk from the packages the live image bundles, how the installed
-//! system is pointed at the CachyOS, Arch and CrownOS repositories for updates,
+//! system is pointed at the Arch and CrownOS repositories for updates,
 //! and how locales are handled. The kernel and boot loader are [`boot`](super::boot)'s.
 //!
 //! Every function returns commands and runs nothing, so the plan stays a value
 //! and a dry run stays a faithful rehearsal.
-
-use crate::util::cpuinfo::Microarch;
 
 use super::exec::Cmd;
 use super::repos;
@@ -85,7 +83,7 @@ const ZRAM_SYSCTL: &str = "/etc/sysctl.d/90-crownos-zram.conf";
 const AUTOLOGIN_DROP_IN: &str = "/etc/systemd/system/getty@tty1.service.d/autologin.conf";
 
 /// The kernel package, and the name of its image and initramfs.
-pub const KERNEL: &str = "linux-cachyos";
+pub const KERNEL: &str = "linux";
 
 const BTRFS_PACKAGE: &str = "btrfs-progs";
 
@@ -101,7 +99,6 @@ const PACMAN_GNUPG_DIR: &str = "/etc/pacman.d/gnupg";
 pub fn packages(install_base: &[String], published: &[String], online: &[String]) -> Vec<String> {
     let mut packages: Vec<String> = [KERNEL, BTRFS_PACKAGE]
         .iter()
-        .chain(repos::PACKAGES)
         .chain(REQUIRED_CROWNOS)
         .map(|name| (*name).to_owned())
         .chain(install_base.iter().cloned())
@@ -159,17 +156,16 @@ pub fn compressed_memory(root: &str, percent: u8) -> Vec<Cmd> {
     ]
 }
 
-/// Point the installed system at the CachyOS builds `microarch` runs, with
-/// Arch behind them.
-pub fn configure_repositories(root: &str, microarch: Microarch) -> Cmd {
+/// Configure the Arch repositories for the installed system.
+pub fn configure_repositories(root: &str) -> Cmd {
     Cmd::WriteFile {
         path: format!("{root}/etc/pacman.conf"),
-        contents: repos::pacman_conf(microarch),
+        contents: repos::PACMAN_CONF.to_owned(),
     }
 }
 
 /// Trust the CrownOS repository, so the installed system updates from it.
-/// Listed last, after the CachyOS and Arch repositories, and pinned to
+/// Listed last, after the Arch repositories, and pinned to
 /// `channel`, which serves only the release this image installs. A plain
 /// `pacman -Syu` therefore never skips a release; crownos-updated moves the
 /// pin one release at a time.
@@ -317,12 +313,11 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_system_updates_from_cachyos_and_arch() {
-        let Cmd::WriteFile { path, contents } = configure_repositories("/mnt", Microarch::V3)
-        else {
+    fn the_installed_system_updates_from_arch() {
+        let Cmd::WriteFile { path, contents } = configure_repositories("/mnt") else {
             panic!("pacman.conf is a file");
         };
         assert_eq!(path, "/mnt/etc/pacman.conf");
-        assert_eq!(contents, repos::pacman_conf(Microarch::V3));
+        assert_eq!(contents, repos::PACMAN_CONF);
     }
 }

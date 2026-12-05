@@ -301,8 +301,8 @@ mod tests {
              default_selection \"CrownOS\"\n\
              \n\
              menuentry \"CrownOS\" {\n\
-             \x20   loader /EFI/CrownOS/vmlinuz-linux-cachyos\n\
-             \x20   initrd /EFI/CrownOS/initramfs-linux-cachyos.img\n\
+             \x20   loader /EFI/CrownOS/vmlinuz-linux\n\
+             \x20   initrd /EFI/CrownOS/initramfs-linux.img\n\
              \x20   options \"root=PARTUUID=x rw\"\n\
              }\n\
              \n\

@@ -19,7 +19,7 @@ mod tests {
 
     #[test]
     fn names_skip_comments_blank_lines_and_options() {
-        let list = "# the base\nbase\n\nlinux-cachyos # kernel\n--overwrite=*\n";
-        assert_eq!(names(list), ["base", "linux-cachyos"]);
+        let list = "# the base\nbase\n\nlinux # kernel\n--overwrite=*\n";
+        assert_eq!(names(list), ["base", "linux"]);
     }
 }

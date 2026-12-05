@@ -65,7 +65,6 @@ use crate::oobe::{
     AiFeatures, AndroidApps, Browser, DeveloperTools, Locale, Oobe, StagingKind, SwapPlan,
     UserAccount, WindowsApps,
 };
-use crate::util::cpuinfo::Microarch;
 use crate::util::manifest;
 
 use super::ai;
@@ -682,9 +681,8 @@ pub enum Step {
     MountEsp { device: String, at: String },
     /// `pacstrap` the base system and the desktop from the bundled packages.
     InstallBaseSystem { root: String, packages: Vec<String> },
-    /// Point the new system at the repositories it updates from, preferring
-    /// the CachyOS builds its CPU runs.
-    ConfigureRepositories { root: String, microarch: Microarch },
+    /// Configure the Arch repositories for the installed system.
+    ConfigureRepositories { root: String },
     /// Trust the CrownOS repository and list it for updates, pinned to the
     /// `channel` of the release this image installs.
     AddCrownosRepository { root: String, channel: String },
@@ -1658,10 +1656,7 @@ fn system_steps(
             root: root.clone(),
             esp_rel: ESP_MOUNT_REL.to_owned(),
         },
-        Step::ConfigureRepositories {
-            root: root.clone(),
-            microarch: snapshot.microarch,
-        },
+        Step::ConfigureRepositories { root: root.clone() },
         Step::CreateUser {
             root: root.clone(),
             username: account.username.clone(),
@@ -3025,7 +3020,6 @@ mod tests {
             disk: disk.path.clone(),
             region_start_sector: region.start_sector,
             memory_bytes: 0,
-            microarch: Microarch::Generic,
             crownos_repo_key: true,
             published_packages: manifest::package_names(fixture::FIXTURE_MANIFEST),
             published_version: manifest::version(fixture::FIXTURE_MANIFEST),
@@ -3042,7 +3036,6 @@ mod tests {
         snapshot.accelerators = target.accelerators;
         snapshot.android_available = target.android_available;
         snapshot.memory_bytes = target.memory_bytes;
-        snapshot.microarch = target.microarch;
         snapshot.crownos_repo_key = target.crownos_repo_key;
         snapshot.published_packages = target.published_packages;
         snapshot.published_version = target.published_version;
@@ -3069,7 +3062,6 @@ mod tests {
         disk: String,
         region_start_sector: u64,
         memory_bytes: u64,
-        microarch: Microarch,
         crownos_repo_key: bool,
         published_packages: Option<Vec<String>>,
         published_version: Option<String>,
@@ -3081,18 +3073,6 @@ mod tests {
         developer_tools: DeveloperTools,
         android_apps: AndroidApps,
         android_available: bool,
-    }
-
-    #[test]
-    fn the_repositories_follow_the_cpu() {
-        let plan = iso_plan_with(|target| target.microarch = Microarch::Znver4).expect("a plan");
-        assert!(plan.steps.iter().any(|step| matches!(
-            step,
-            Step::ConfigureRepositories {
-                microarch: Microarch::Znver4,
-                ..
-            }
-        )));
     }
 
     #[test]
@@ -3155,13 +3135,7 @@ mod tests {
                 _ => None,
             })
             .expect("pacstrap");
-        for expected in [
-            "base",
-            "sudo",
-            "mkinitcpio",
-            "zram-generator",
-            "linux-cachyos",
-        ] {
+        for expected in ["base", "sudo", "mkinitcpio", "zram-generator", "linux"] {
             assert!(pacstrapped.iter().any(|p| p == expected), "{expected}");
         }
     }
@@ -3451,7 +3425,7 @@ mod tests {
         let hybrid = iso_plan_with(|target| target.accelerators = vec![intel_igpu, rtx_2060])
             .expect("a plan");
         for expected in [
-            "linux-cachyos-nvidia-open",
+            "nvidia-open",
             "nvidia-utils",
             "lib32-nvidia-utils",
             "nvidia-prime",
