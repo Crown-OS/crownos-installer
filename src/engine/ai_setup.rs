@@ -70,11 +70,15 @@ impl AiSetup {
         groups
     }
 
-    /// The features that get at least one app.
+    /// The features whose main app is set up.
     pub fn features(&self) -> Vec<AiFeature> {
         AiFeature::ALL
             .into_iter()
-            .filter(|feature| feature.apps().iter().any(|app| self.apps.contains(app)))
+            .filter(|feature| {
+                feature
+                    .main_app()
+                    .is_some_and(|app| self.apps.contains(app))
+            })
             .collect()
     }
 
@@ -134,6 +138,7 @@ mod tests {
         "crownos-voice",
         "crownos-voice-onnx",
         "suja",
+        "crownos-inference",
         "crownos-visual-context-engine",
         "crownos-computer-use",
         "crownos-secrets-manager",
@@ -199,6 +204,7 @@ mod tests {
                 "crowndictator",
                 "crownos-voice",
                 "crownos-voice-onnx",
+                "crownos-inference",
                 "crownos-visual-context-engine",
                 "crownos-computer-use",
                 "crownos-secrets-manager",

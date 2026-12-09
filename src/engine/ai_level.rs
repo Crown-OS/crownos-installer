@@ -70,6 +70,14 @@ const SUJA: AiApp = AiApp {
     user_groups: &[],
     needs_nvidia_gpu: true,
 };
+/// The local model server that Suja and other apps ask. Its GPU backends are
+/// optional, so it also runs on the CPU.
+const INFERENCE: AiApp = AiApp {
+    package: "crownos-inference",
+    user_units: &["crownos-inferenced.service"],
+    user_groups: &[],
+    needs_nvidia_gpu: false,
+};
 const VISUAL_CONTEXT: AiApp = AiApp {
     package: "crownos-visual-context-engine",
     user_units: &["crown-contextd.service", "crown-context-inferd.socket"],
@@ -181,24 +189,29 @@ impl AiFeature {
         }
     }
 
-    /// The packages the feature installs. The wallpaper depth effect is part
-    /// of the desktop.
+    /// The packages the feature installs, its main app first. The wallpaper
+    /// depth effect is part of the desktop.
     pub const fn apps(self) -> &'static [AiApp] {
         match self {
             Self::WallpaperDepth => &[],
             Self::Dictation => &[DICTATOR, DICTATOR_CUDA],
             Self::VoiceEnhancement => &[VOICE, VOICE_ONNX],
-            Self::Assistant => &[SUJA],
+            Self::Assistant => &[SUJA, INFERENCE],
             Self::ScreenMemory => &[VISUAL_CONTEXT],
             Self::ComputerUse => &[COMPUTER_USE, SECRETS],
         }
     }
 
+    /// The app the feature is named after.
+    pub fn main_app(self) -> Option<&'static AiApp> {
+        self.apps().first()
+    }
+
     /// Whether the feature works on this machine: it needs no package, or
-    /// one of its packages runs here.
+    /// its main app runs here.
     pub fn runs_on(self, has_nvidia_gpu: bool) -> bool {
-        let apps = self.apps();
-        apps.is_empty() || apps.iter().any(|app| app.runs_on(has_nvidia_gpu))
+        self.main_app()
+            .is_none_or(|app| app.runs_on(has_nvidia_gpu))
     }
 
     /// The name the AI page shows: a feature that does not work on this
@@ -322,6 +335,7 @@ mod tests {
                 "crownos-voice",
                 "crownos-voice-onnx",
                 "suja",
+                "crownos-inference",
                 "crownos-visual-context-engine",
                 "crownos-computer-use",
                 "crownos-secrets-manager",
