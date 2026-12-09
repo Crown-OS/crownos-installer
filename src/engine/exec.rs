@@ -586,8 +586,8 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
 
         Step::ConfigureAndroid { root, google_play } => android::commands(root, *google_play),
 
-        Step::ConfigureRepositories { root, microarch } => {
-            vec![base::configure_repositories(root, *microarch)]
+        Step::ConfigureRepositories { root } => {
+            vec![base::configure_repositories(root)]
         }
 
         Step::AddCrownosRepository { root, channel } => base::add_crownos_repository(root, channel),

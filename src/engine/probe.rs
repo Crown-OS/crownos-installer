@@ -39,7 +39,6 @@ use std::process::Command;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Deserialize;
 
-use crate::util::cpuinfo::{self, Microarch};
 use crate::util::pci::{self, Accelerator};
 use crate::util::{manifest, meminfo, package_list};
 
@@ -76,7 +75,6 @@ pub const MIN_USEFUL_GAP_BYTES: u64 = 1024 * 1024;
 pub const COPYTORAM: &str = "/run/archiso/copytoram";
 
 const MEMINFO: &str = "/proc/meminfo";
-const CPUINFO: &str = "/proc/cpuinfo";
 const PCI_DEVICES: &str = "/sys/bus/pci/devices";
 
 // --- MARK: System access ---
@@ -167,8 +165,7 @@ impl System for RealSystem {
 
 // --- MARK: Snapshot ---
 
-/// The machine as it is right now: its disks, its mount table, its RAM, its
-/// CPU and what the live image ships.
+/// The detected hardware, mount table and files that the live image ships.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemSnapshot {
     /// Every whole disk found, with its partition table read.
@@ -177,9 +174,6 @@ pub struct SystemSnapshot {
     pub mounts: Vec<Mount>,
     /// Installed RAM, or zero when `/proc/meminfo` could not be read.
     pub memory_bytes: u64,
-    /// Which package builds the CPU runs; generic ones when `/proc/cpuinfo`
-    /// could not be read.
-    pub microarch: Microarch,
     /// Whether the live image ships the CrownOS repository's signing key,
     /// without which nothing is installed.
     pub crownos_repo_key: bool,
@@ -491,10 +485,6 @@ pub fn probe(system: &dyn System) -> Result<SystemSnapshot> {
         .ok()
         .and_then(|meminfo| meminfo::total_bytes(&meminfo))
         .unwrap_or_default();
-    let microarch = system
-        .read_file(CPUINFO)
-        .map(|cpuinfo| cpuinfo::microarch(&cpuinfo))
-        .unwrap_or_default();
 
     let published_manifest = system.read_file(MANIFEST_LIVE_PATH).ok();
 
@@ -502,7 +492,6 @@ pub fn probe(system: &dyn System) -> Result<SystemSnapshot> {
         disks,
         mounts,
         memory_bytes,
-        microarch,
         crownos_repo_key: system.exists(REPO_KEY_LIVE_PATH),
         published_packages: published_manifest
             .as_deref()
@@ -1125,7 +1114,7 @@ pub(crate) mod fixture {
 
     /// The image's base package list, as crownos-iso's `packages.sh` writes it.
     pub(crate) const FIXTURE_INSTALL_BASE: &str =
-        "base\nefibootmgr\nlinux-cachyos\nlinux-firmware\nmkinitcpio\nsudo\nnano\nzram-generator\n";
+        "base\nefibootmgr\nlinux\nlinux-firmware\nmkinitcpio\nsudo\nnano\nzram-generator\n";
 
     /// The live image's manifest: its packages, except the online ones, are
     /// what an install pacstraps. Its repository also has the AI packages.

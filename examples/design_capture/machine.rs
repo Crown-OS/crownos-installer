@@ -9,7 +9,6 @@ use crate::oobe::{
 };
 use crate::provenance::Provenance;
 use crate::ui::Context;
-use crate::util::cpuinfo::Microarch;
 use crate::util::pci::{Accelerator, AcceleratorKind, AcceleratorVendor};
 
 const SECTOR_SIZE: u32 = 512;
@@ -243,7 +242,6 @@ fn snapshot(disks: Vec<Disk>) -> SystemSnapshot {
         disks,
         mounts: live_mounts(),
         memory_bytes: MEMORY_BYTES,
-        microarch: Microarch::V3,
         crownos_repo_key: true,
         published_packages: Some(
             ["crownbar", "crowndock", "crownos-appstore"]

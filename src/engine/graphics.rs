@@ -2,36 +2,23 @@
 //!
 //! Mesa and the 64-bit Vulkan drivers come with the desktop. This adds the
 //! 32-bit drivers Steam and Wine need, the NVIDIA driver the GPU supports and
-//! the hybrid-graphics tools. Everything but the NVIDIA 580 driver is bundled
-//! on the live image, so crownos-iso's `packages/drivers.list` must name
-//! every package in the offline lists below.
+//! the hybrid-graphics tools. The live image bundles these packages for offline
+//! installation.
 
 use crate::util::pci::{Accelerator, AcceleratorVendor, NvidiaGeneration};
 
-use super::boot;
 use super::exec::Cmd;
-use super::plan::ESP_MOUNT_REL;
 
 const MESA_32BIT: &str = "lib32-mesa";
 const RADEON_VULKAN_32BIT: &str = "lib32-vulkan-radeon";
 const INTEL_VULKAN_32BIT: &str = "lib32-vulkan-intel";
 const NOUVEAU_VULKAN_32BIT: &str = "lib32-vulkan-nouveau";
 
-/// The open kernel modules prebuilt for [`base::KERNEL`].
+/// The open kernel modules prebuilt for `linux`.
 const NVIDIA_OPEN_PACKAGES: &[&str] = &[
-    "linux-cachyos-nvidia-open",
+    "nvidia-open",
     "nvidia-utils",
     "lib32-nvidia-utils",
-    PRIME_RUN,
-];
-
-/// CachyOS's build of the last branch that drives Maxwell to Volta. Only a
-/// DKMS module exists for it, so the kernel headers come along.
-const NVIDIA_580_PACKAGES: &[&str] = &[
-    "linux-cachyos-headers",
-    "nvidia-580xx-dkms",
-    "nvidia-580xx-utils",
-    "lib32-nvidia-580xx-utils",
     PRIME_RUN,
 ];
 
@@ -49,8 +36,7 @@ const NVIDIA_MODPROBE_OPTIONS: &str = "options nvidia_drm modeset=1 fbdev=1\n";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NvidiaDriver {
     Open,
-    Proprietary580,
-    /// No NVIDIA driver supports Kepler and older with GBM on current kernels.
+    /// The open NVIDIA modules require Turing or later.
     Nouveau,
 }
 
@@ -58,8 +44,7 @@ impl NvidiaDriver {
     fn for_generation(generation: NvidiaGeneration) -> Self {
         match generation {
             NvidiaGeneration::TuringOrLater => Self::Open,
-            NvidiaGeneration::MaxwellToVolta => Self::Proprietary580,
-            NvidiaGeneration::PreMaxwell => Self::Nouveau,
+            NvidiaGeneration::MaxwellToVolta | NvidiaGeneration::PreMaxwell => Self::Nouveau,
         }
     }
 }
@@ -71,23 +56,12 @@ pub struct GraphicsPlan {
     pub nvidia_driver: Option<NvidiaDriver>,
     /// Installed with the base system, from the live image's offline repository.
     pub offline_packages: Vec<&'static str>,
-    /// Fetched once the repositories are configured. The system runs on
-    /// Nouveau if the fetch fails.
-    pub online_packages: Vec<&'static str>,
     pub multi_gpu: bool,
 }
 
 impl GraphicsPlan {
-    fn uses_nvidia_driver(&self) -> bool {
-        matches!(
-            self.nvidia_driver,
-            Some(NvidiaDriver::Open | NvidiaDriver::Proprietary580)
-        )
-    }
-
-    /// Whether [`Self::commands`] has anything to do.
     pub fn needs_setup(&self) -> bool {
-        self.uses_nvidia_driver() || !self.online_packages.is_empty()
+        self.nvidia_driver == Some(NvidiaDriver::Open)
     }
 
     /// The unit to enable in the installed system.
@@ -95,24 +69,15 @@ impl GraphicsPlan {
         self.multi_gpu.then_some(SWITCHEROO_SERVICE)
     }
 
-    /// Kernel mode setting for the NVIDIA driver, then whatever could not be
-    /// bundled. A `pacman -Syu` may replace the kernel, so it is copied onto
-    /// the ESP again afterwards.
+    /// Enable kernel mode setting for the open NVIDIA driver.
     pub fn commands(&self, root: &str) -> Vec<Cmd> {
-        let mut commands = Vec::new();
-        if self.uses_nvidia_driver() {
-            commands.push(Cmd::WriteFile {
-                path: format!("{root}{NVIDIA_MODPROBE_CONF}"),
-                contents: NVIDIA_MODPROBE_OPTIONS.to_owned(),
-            });
+        if !self.needs_setup() {
+            return Vec::new();
         }
-        if !self.online_packages.is_empty() {
-            let mut args = vec!["-Syu", "--needed", "--noconfirm"];
-            args.extend(&self.online_packages);
-            commands.push(Cmd::best_effort(Cmd::chroot(root, "pacman", &args)));
-            commands.push(boot::copy_kernel_to_esp(root, ESP_MOUNT_REL));
-        }
-        commands
+        vec![Cmd::WriteFile {
+            path: format!("{root}{NVIDIA_MODPROBE_CONF}"),
+            contents: NVIDIA_MODPROBE_OPTIONS.to_owned(),
+        }]
     }
 }
 
@@ -143,19 +108,13 @@ pub fn graphics_plan(accelerators: &[Accelerator]) -> GraphicsPlan {
     if multi_gpu {
         offline_packages.push(SWITCHEROO);
     }
-    let online_packages = match nvidia_driver {
-        Some(NvidiaDriver::Open) => {
-            offline_packages.extend(NVIDIA_OPEN_PACKAGES);
-            Vec::new()
-        }
-        Some(NvidiaDriver::Proprietary580) => NVIDIA_580_PACKAGES.to_vec(),
-        Some(NvidiaDriver::Nouveau) | None => Vec::new(),
-    };
+    if nvidia_driver == Some(NvidiaDriver::Open) {
+        offline_packages.extend(NVIDIA_OPEN_PACKAGES);
+    }
     offline_packages.sort_unstable();
     GraphicsPlan {
         nvidia_driver,
         offline_packages,
-        online_packages,
         multi_gpu,
     }
 }
@@ -202,13 +161,12 @@ mod tests {
                 "lib32-mesa",
                 "lib32-nvidia-utils",
                 "lib32-vulkan-intel",
-                "linux-cachyos-nvidia-open",
+                "nvidia-open",
                 "nvidia-prime",
                 "nvidia-utils",
                 "switcheroo-control",
             ]
         );
-        assert!(plan.online_packages.is_empty());
         assert_eq!(plan.service(), Some(SWITCHEROO_SERVICE));
         assert!(writes_modeset(&plan));
     }
@@ -218,7 +176,6 @@ mod tests {
         let plan = graphics_plan(&[RADEON_7900_XTX]);
         assert_eq!(plan.nvidia_driver, None);
         assert_eq!(plan.offline_packages, ["lib32-mesa", "lib32-vulkan-radeon"]);
-        assert!(plan.online_packages.is_empty());
         assert_eq!(plan.service(), None);
         assert!(!plan.needs_setup());
         assert!(plan.commands("/mnt").is_empty());
@@ -233,24 +190,14 @@ mod tests {
     }
 
     #[test]
-    fn pascal_fetches_the_580_driver_and_keeps_nouveau_as_the_fallback() {
+    fn pascal_gets_nouveau_from_the_offline_repository() {
         let plan = graphics_plan(&[GTX_1080]);
-        assert_eq!(plan.nvidia_driver, Some(NvidiaDriver::Proprietary580));
+        assert_eq!(plan.nvidia_driver, Some(NvidiaDriver::Nouveau));
         assert_eq!(
             plan.offline_packages,
             ["lib32-mesa", "lib32-vulkan-nouveau"]
         );
-        assert!(plan.online_packages.contains(&"nvidia-580xx-dkms"));
-        assert!(plan.online_packages.contains(&"lib32-nvidia-580xx-utils"));
-        assert!(plan.online_packages.contains(&PRIME_RUN));
-        let commands = plan.commands("/mnt");
-        assert!(writes_modeset(&plan));
-        assert!(matches!(commands[1], Cmd::BestEffort(_)));
-        assert!(
-            commands[2]
-                .to_string()
-                .contains("/boot/vmlinuz-linux-cachyos /efi/EFI/CrownOS/vmlinuz-linux-cachyos")
-        );
+        assert!(plan.commands("/mnt").is_empty());
     }
 
     #[test]
@@ -261,14 +208,13 @@ mod tests {
             plan.offline_packages,
             ["lib32-mesa", "lib32-vulkan-nouveau"]
         );
-        assert!(plan.online_packages.is_empty());
         assert!(!writes_modeset(&plan));
     }
 
     #[test]
     fn mixed_nvidia_generations_get_the_driver_that_runs_both() {
         let plan = graphics_plan(&[GTX_1080, RTX_4060_LAPTOP]);
-        assert_eq!(plan.nvidia_driver, Some(NvidiaDriver::Proprietary580));
+        assert_eq!(plan.nvidia_driver, Some(NvidiaDriver::Nouveau));
         assert!(!plan.offline_packages.contains(&"nvidia-utils"));
     }
 
@@ -289,12 +235,5 @@ mod tests {
     #[test]
     fn no_gpu_means_nothing_to_add() {
         assert_eq!(graphics_plan(&[]), GraphicsPlan::default());
-    }
-
-    #[test]
-    fn kernel_packages_match_the_installed_kernel() {
-        for package in [NVIDIA_OPEN_PACKAGES[0], NVIDIA_580_PACKAGES[0]] {
-            assert!(package.starts_with(&format!("{}-", crate::engine::base::KERNEL)));
-        }
     }
 }
