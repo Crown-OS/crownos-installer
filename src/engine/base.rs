@@ -69,6 +69,10 @@ pub const SERVICES: &[&str] = &[
 /// Installs Wine on the first boot that is online. Shipped by crownos-base.
 pub const WINDOWS_APPS_SERVICE: &str = "crownos-windows-apps.service";
 
+/// Installs Steam and the gaming tools on the first boot that is online.
+/// Shipped by crownos-base.
+pub const GAMING_SERVICE: &str = "crownos-gaming.service";
+
 /// Compressed swap in RAM, as a share of physical memory. Settings resizes it
 /// through `crownos-memory`, which edits only the `zram-size` line.
 pub const ZRAM_PERCENT: u8 = 50;
