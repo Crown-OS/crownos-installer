@@ -69,11 +69,9 @@ pub const SERVICES: &[&str] = &[
 /// Installs Wine on the first boot that is online. Shipped by crownos-base.
 pub const WINDOWS_APPS_SERVICE: &str = "crownos-windows-apps.service";
 
-/// The CachyOS gaming stack: Proton CachyOS, umu-launcher and Wine through
-/// the meta package, and Steam, Lutris, Heroic, gamescope, MangoHud and
-/// GOverlay through the applications one. Both live in the `cachyos` repo
-/// and need `multilib`, which [`super::repos::pacman_conf`] always writes.
-pub const GAMING_PACKAGES: &[&str] = &["cachyos-gaming-meta", "cachyos-gaming-applications"];
+/// Installs Steam and the gaming tools on the first boot that is online.
+/// Shipped by crownos-base.
+pub const GAMING_SERVICE: &str = "crownos-gaming.service";
 
 /// Compressed swap in RAM, as a share of physical memory. Settings resizes it
 /// through `crownos-memory`, which edits only the `zram-size` line.

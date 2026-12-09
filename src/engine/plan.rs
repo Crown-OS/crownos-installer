@@ -1605,13 +1605,6 @@ fn system_steps(
             online_packages.push(package.to_owned());
         }
     }
-    if oobe.install.gaming == Gaming::Enabled {
-        for package in base::GAMING_PACKAGES {
-            if !online_packages.iter().any(|listed| listed == package) {
-                online_packages.push((*package).to_owned());
-            }
-        }
-    }
     let mut steps = vec![
         Step::InstallBaseSystem {
             root: root.clone(),
@@ -1705,6 +1698,7 @@ fn system_steps(
     }
     let windows_apps =
         (oobe.install.windows_apps == WindowsApps::Enabled).then_some(base::WINDOWS_APPS_SERVICE);
+    let gaming = (oobe.install.gaming == Gaming::Enabled).then_some(base::GAMING_SERVICE);
     let setup_runner = setup_shipped.then_some(setup::SERVICE);
     // After the best-effort graphics transaction above: a `[crownos]` listed
     // before its server resolves would make it fail at the database sync. The
@@ -1735,6 +1729,7 @@ fn system_steps(
             units: switcheroo
                 .into_iter()
                 .chain(windows_apps)
+                .chain(gaming)
                 .chain(setup_runner)
                 .map(str::to_owned)
                 .collect(),
@@ -3523,21 +3518,16 @@ mod tests {
     }
 
     #[test]
-    fn gaming_packages_are_installed_online_only_when_asked() {
-        let installs = |plan: Plan, package: &str| {
-            plan.steps.iter().any(|step| match step {
-                Step::InstallOnlinePackages { packages, .. } => {
-                    packages.iter().any(|listed| listed == package)
-                }
-                _ => false,
-            })
+    fn gaming_enables_the_first_boot_setup_only_when_asked() {
+        let enables_it = |plan: Plan| {
+            enabled_units(&plan)
+                .iter()
+                .any(|unit| unit == base::GAMING_SERVICE)
         };
-        let without = iso_plan_with(|_| {}).expect("a plan");
-        assert!(!installs(without, "cachyos-gaming-meta"));
-        let with = iso_plan_with(|target| target.gaming = Gaming::Enabled).expect("a plan");
-        for package in base::GAMING_PACKAGES {
-            assert!(installs(with.clone(), package), "{package}");
-        }
+        assert!(!enables_it(iso_plan_with(|_| {}).expect("a plan")));
+        assert!(enables_it(
+            iso_plan_with(|target| target.gaming = Gaming::Enabled).expect("a plan")
+        ));
     }
 
     fn setup_config_of(plan: &Plan) -> Option<SetupConfig> {

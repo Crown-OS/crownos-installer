@@ -135,8 +135,8 @@ pub struct Install {
     /// Absent in payloads written before the option existed.
     #[serde(default, skip_serializing_if = "WindowsApps::is_disabled")]
     pub windows_apps: WindowsApps,
-    /// Whether the CachyOS gaming packages are installed. Absent in payloads
-    /// written before the option existed.
+    /// Whether the new system installs Steam and the gaming tools. Absent in
+    /// payloads written before the option existed.
     #[serde(default, skip_serializing_if = "Gaming::is_disabled")]
     pub gaming: Gaming,
     /// The web browser to install and make the default. Absent in payloads
@@ -196,8 +196,8 @@ impl WindowsApps {
     }
 }
 
-/// Whether the CachyOS gaming packages (Proton, Steam, Lutris, Heroic,
-/// gamescope and friends) are installed.
+/// Whether Steam, Lutris, gamescope, MangoHud and GameMode are installed on
+/// the first boot that is online.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Gaming {

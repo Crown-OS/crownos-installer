@@ -42,7 +42,7 @@ pub struct Wizard {
     pub model_source: ModelSource,
     /// Whether the new system sets up Wine on its first boot that is online.
     pub windows_apps: WindowsApps,
-    /// Whether the new system gets the CachyOS gaming packages.
+    /// Whether the new system installs the gaming packages when it is online.
     pub gaming: Gaming,
     /// The web browser the new system uses.
     pub browser: Browser,

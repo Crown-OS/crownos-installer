@@ -155,12 +155,12 @@ fn windows_apps_card(cx: &mut Cx, wizard: Signal<Wizard>) -> impl View + use<> {
     ))
 }
 
-/// Turns the CachyOS gaming packages on or off.
+/// Turns the gaming packages on or off.
 fn gaming_card(cx: &mut Cx, wizard: Signal<Wizard>) -> impl View + use<> {
     let chosen =
         cx.memo(move |runtime| wizard.with(runtime, |wizard| wizard.gaming == Gaming::Enabled));
     card(option_row(
-        OptionLine::new("Gaming", "Steam, Heroic, Lutris"),
+        OptionLine::new("Gaming", "Steam, Lutris, gamescope"),
         RowSize::Compact,
         icon_tile(glyph::GAMEPAD, 50.0, 24.0, move |runtime| {
             chosen.get(runtime)
