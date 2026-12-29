@@ -105,6 +105,26 @@ mod tests {
     }
 
     #[test]
+    fn retrying_one_task_preserves_other_generations() -> Result<(), TaskError> {
+        let system = FakeSystem::new();
+        let store = StateStore::new(&system, DIR);
+        store.reset(&[SetupTask::Browser, SetupTask::Playwright], 7)?;
+        let browser = store.load(SetupTask::Browser)?;
+        assert!(browser.is_some());
+        store.reset(&[SetupTask::Playwright], 8)?;
+        assert_eq!(store.load(SetupTask::Browser)?, browser);
+        let retry = store.load(SetupTask::Playwright)?;
+        assert_eq!(
+            retry.map(|state| (state.status, state.generation)),
+            Some((TaskStatus::Pending, 8))
+        );
+        store.remove(SetupTask::Playwright)?;
+        assert_eq!(store.load(SetupTask::Browser)?, browser);
+        assert_eq!(store.load_all()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn remove_deletes_the_state_file() {
         let system = FakeSystem::new();
         let store = StateStore::new(&system, DIR);
