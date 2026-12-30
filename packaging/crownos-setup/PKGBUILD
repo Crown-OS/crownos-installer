@@ -2,14 +2,14 @@
 #
 # Builds the checkout this file lives in, so run makepkg from
 # packaging/crownos-setup/ with the sibling path dependencies checked out next
-# to the repository, as .github/workflows/release.yml does: ../crownos-config
-# and ../crownui.
+# to the repository, as .github/workflows/release.yml does: ../crownos-config,
+# ../crownos-install-common and ../crownui.
 
 pkgname=crownos-setup
 pkgver=0.3.2
 pkgrel=1
 pkgdesc="Installs the browser, the developer tools and Playwright that were chosen during the CrownOS install"
-arch=(x86_64)
+arch=(x86_64 aarch64)
 url="https://github.com/Crown-OS/crownos-installer"
 license=('MIT OR Apache-2.0')
 depends=(glibc libgcc pacman polkit systemd libnotify util-linux coreutils)
