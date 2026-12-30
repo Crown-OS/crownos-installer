@@ -166,7 +166,11 @@ fn start_up(args: &cmdline::CmdlineArgs, rehearsal: bool) -> Result<ui::Context,
     })?;
     let mut notes = detected.notes;
     if rehearsal {
-        rehearse_without_live_image(&mut snapshot, &mut notes);
+        let release = detected
+            .provenance
+            .oobe()
+            .map(|oobe| oobe.release_version.as_str());
+        rehearse_without_live_image(&mut snapshot, &mut notes, release);
     }
 
     if !rehearsal
@@ -202,6 +206,7 @@ fn start_up(args: &cmdline::CmdlineArgs, rehearsal: bool) -> Result<ui::Context,
 fn rehearse_without_live_image(
     snapshot: &mut engine::probe::SystemSnapshot,
     notes: &mut Vec<String>,
+    handoff_release: Option<&str>,
 ) {
     if snapshot.crownos_repo_key
         && snapshot.published_packages.is_some()
@@ -213,7 +218,9 @@ fn rehearse_without_live_image(
     snapshot
         .published_packages
         .get_or_insert_with(|| vec![engine::setup::PACKAGE.to_owned()]);
-    snapshot.published_version.get_or_insert_with(String::new);
+    snapshot
+        .published_version
+        .get_or_insert_with(|| handoff_release.unwrap_or_default().to_owned());
     if snapshot.install_base_packages.is_empty() && snapshot.image.legacy {
         snapshot.install_base_packages = [
             "base",
