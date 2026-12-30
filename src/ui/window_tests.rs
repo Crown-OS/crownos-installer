@@ -178,15 +178,9 @@ fn every_page_builds_in_the_state_that_reaches_it() {
 /// default one.
 #[test]
 #[ignore = "needs a GPU; writes PNGs for manual inspection"]
-fn render_every_page() {
-    use crownui::ext::{InlineApp, TextSystem};
-    use crownui::kit::{INTER_FAMILY, inter_font};
-    use crownui::prelude::Size;
-    use impeller::{ImpellerBackend, Offscreen};
-    use taffy_layout::TaffyEngine;
-
+fn render_every_page() -> anyhow::Result<()> {
     let Some(dir) = std::env::var_os("CROWNOS_INSTALLER_RENDER_DIR") else {
-        return;
+        return Ok(());
     };
     let (width, height) = std::env::var("CROWNOS_INSTALLER_RENDER_SIZE")
         .ok()
@@ -196,35 +190,21 @@ fn render_every_page() {
         })
         .unwrap_or(WINDOW_SIZE);
     for (index, (_, wizard)) in every_page().into_iter().enumerate() {
-        let surface = Offscreen {
-            width,
-            height,
-            scale: 1.0,
-        };
         let root = component(move |cx| {
             provide_theme(cx, oobe_theme());
             shell(cx.signal(wizard))
         });
-        let mut app = InlineApp::<ImpellerBackend, TaffyEngine>::with_surface(
+        let mut app = capture::mount_app(
             root,
-            TaffyEngine::new(),
-            Size::new(width as f32, height as f32),
-            1.0,
-            &surface,
-        )
-        .expect("an offscreen renderer");
-        app.text_cache()
-            .system_mut()
-            .register_font(inter_font().to_vec(), Some(INTER_FAMILY))
-            .expect("Inter registers");
-        app.settle().expect("a frame renders");
-        let pixels = app.renderer_mut().read_pixels().expect("pixels read back");
-        let png = impeller::encode_png(&pixels).expect("PNG encodes");
-        std::fs::write(std::path::Path::new(&dir).join(format!("{index}.png")), png)
-            .expect("PNG written");
-        // NVIDIA's EGL crashes in `eglDestroyContext` when a headless context drops.
-        std::mem::forget(app);
+            &super::app_config(),
+            Some((width as f32, height as f32)),
+        )?;
+        app.pointer_move(2.0, 2.0).settle();
+        let pixels = app.inline().renderer().read_pixels()?;
+        let png = impeller::encode_png(&pixels)?;
+        std::fs::write(std::path::Path::new(&dir).join(format!("{index}.png")), png)?;
     }
+    Ok(())
 }
 
 // ---- The frame ----
@@ -602,6 +582,49 @@ fn the_browser_choice_and_the_tool_switches_are_reachable() {
 }
 
 #[test]
+fn arm_media_only_offer_supported_app_choices() {
+    let mut context = iso_context();
+    context.snapshot.image = crate::engine::media::Image {
+        platform: install_platform::Platform::Arm64,
+        legacy: false,
+    };
+    context.snapshot.install_base_packages = vec![
+        "linux-aarch64".to_owned(),
+        "archlinuxarm-keyring".to_owned(),
+    ];
+    context.snapshot.published_packages = Some(vec![
+        "crownos-platform-arm64".to_owned(),
+        "crownos-base".to_owned(),
+        "crownos-setup".to_owned(),
+    ]);
+    let mut app = window(on(Wizard::ready(context, Mode::DryRun), Page::Apps));
+    for allowed in ["Firefox", "Chromium"] {
+        assert!(app.exists(role(Role::RadioButton).name(allowed)));
+    }
+    assert!(!app.exists(role(Role::Checkbox).name("Windows apps")));
+    assert!(!app.exists(role(Role::Checkbox).name("Codex")));
+    assert!(!app.exists(role(Role::RadioButton).name("Brave")));
+}
+
+#[test]
+fn an_intel_mac_does_not_offer_edits_to_existing_partitions() {
+    let mut context = iso_context();
+    context.snapshot.image = crate::engine::media::Image {
+        platform: install_platform::Platform::MacIntel,
+        legacy: false,
+    };
+    context.snapshot.published_packages = Some(vec![
+        "crownos-platform-mac-intel".to_owned(),
+        "crownos-base".to_owned(),
+    ]);
+    let mut wizard = on(Wizard::ready(context, Mode::DryRun), Page::Space);
+    wizard.open_editor();
+    assert_eq!(wizard.page, Page::Space);
+    let mut app = window(wizard);
+    assert!(!app.exists(role(Role::Button).name("Edit partitions")));
+}
+
+#[test]
 fn an_image_without_the_setup_runner_offers_only_windows_apps() {
     let mut context = iso_context();
     context.snapshot.published_packages = Some(vec!["crownbar".to_owned()]);
@@ -941,8 +964,7 @@ fn the_done_page_says_how_to_start_the_new_system() {
     ));
     assert!(showing(
         &mut app,
-        "CrownOS is the default in the boot menu. Hold Space while the computer starts \
-         to choose Windows or recovery instead."
+        "To start your existing system, select it in the firmware boot menu."
     ));
     assert!(!disabled(&mut app, "Restart now"));
 }

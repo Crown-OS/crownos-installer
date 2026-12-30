@@ -1,38 +1,5 @@
-//! `crownos-installer` — the Linux half of the CrownOS dual-boot installer.
-//!
-//! Runs inside the archiso live environment that `windows-migration-assistant`
-//! staged and arranged a one-shot UEFI boot into. Reads the handoff payload,
-//! works out what to do to the disk, asks the user for the one thing the payload
-//! cannot carry (a password), and does it.
-//!
-//! See `CLAUDE.md` for the architecture, and the module docs of [`oobe`] (the
-//! cross-repo contract), [`cmdline`] (how this boot was arranged), [`payload`]
-//! (finding the handoff file on a boot where the obvious path may already be
-//! gone) and [`engine::plan`] (every safety rule, and why).
-//!
-//! # Two installers in one binary
-//!
-//! The same program serves both ways a user can arrive at it, and which one it is
-//! comes down to a single question: **is there a configuration file?**
-//!
-//! * There is → this boot was arranged by `windows-migration-assistant`, and the
-//!   payload says what to do.
-//! * There is not → the user flashed the image and booted it, so every decision
-//!   the payload would have carried is asked here instead.
-//!
-//! [`provenance::detect`] is that question and nothing else. A missing payload is
-//! not an error any more; see that module for the two cases that still are.
-//!
-//! # Startup, in order
-//!
-//! 1. Parse the command line — ours, then the kernel's.
-//! 2. Establish the provenance ([`provenance::detect`]).
-//! 3. Probe the disks ([`engine::probe`]).
-//! 4. Hand all of it to the wizard, which builds a plan and refuses if it must.
-//!
-//! 2 or 3 failing produces a [`ui::Blocker`] rather than an exit: a user sitting
-//! in front of a machine that just rebooted out of Windows needs to be told what
-//! happened and offered a restart, not returned to a console.
+//! Install CrownOS from removable media or continue a staged migration.
+//! The wizard validates the image and disk and requests confirmation on the live system.
 
 mod autoinstall;
 mod cmdline;
@@ -71,9 +38,8 @@ struct Options {
 const USAGE: &str = "\
 crownos-installer — install CrownOS
 
-Two installers in one: if a handoff file left by the CrownOS Windows installer is
-found, it drives the install; if not, this is a flashed image and the installer
-asks for everything itself. Either way the partition editor is available.
+Install from a CrownOS image or confirm a migration from Windows or Linux.
+A migration needs its handoff file and the original disk layout.
 
 Normally opened by the ISO's live desktop with no arguments at all; everything it
 needs is on the kernel command line. The options exist for rehearsing it.
@@ -81,9 +47,8 @@ needs is on the kernel command line. The options exist for rehearsing it.
     --dry-run           Show the wizard, but log commands instead of running them.
     --print-plan        Print the plan and the commands a dry run would issue,
                         then exit. No window, no writes; useful over SSH.
-    --oobe <path>       Read the handoff payload from <path>, ignoring the
-                        kernel command line's idea of where it is.
-    --cmdline <string>  Use <string> instead of /proc/cmdline.
+    --oobe <path>       Rehearse with a handoff file. Requires --dry-run or --print-plan.
+    --cmdline <string>  Rehearse with this kernel command line. Requires --dry-run or --print-plan.
     --autoinstall <path>
                         Install with the account and kernel
                         arguments in <path>, without a window, onto the target
@@ -133,14 +98,17 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if (options.cmdline.is_some() || options.oobe.is_some())
+        && !(options.dry_run || options.print_plan)
+    {
+        eprintln!("Use --dry-run or --print-plan to override the handoff or boot arguments.");
+        return ExitCode::FAILURE;
+    }
+
     let mut args = match &options.cmdline {
         Some(line) => cmdline::parse(line),
         None => cmdline::read(),
     };
-    // `--oobe` overrides where to look, and nothing else. It is the one knob a
-    // developer needs to rehearse against a payload on a memory stick, and
-    // making it override the *marker* too would mean a hand-booted ISO could be
-    // talked into a real install by one argument.
     if let Some(path) = &options.oobe {
         args.oobe_file = Some(path.into());
         args.stage = args.stage.or(Some(1));
@@ -171,13 +139,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Everything that has to happen before the first frame.
-///
-/// Two questions, in order: which installer is this, and what is on the disks.
-/// Only the second can fail in a way that stops us dead — a machine whose disks
-/// cannot be read is a machine nothing can be installed on. The first fails only
-/// when a configuration file was found and cannot be trusted; see
-/// [`provenance`].
 fn start_up(args: &cmdline::CmdlineArgs, rehearsal: bool) -> Result<ui::Context, ui::Blocker> {
     let system = RealSystem;
 
@@ -199,11 +160,8 @@ fn start_up(args: &cmdline::CmdlineArgs, rehearsal: bool) -> Result<ui::Context,
     })?;
 
     let mut snapshot = probe(&system).map_err(|error| ui::Blocker {
-        title: "The disks could not be read".to_owned(),
-        detail: format!(
-            "{error:#}\n\nNothing has been changed. This usually means a tool the \
-             installer needs is missing from the live environment."
-        ),
+        title: "The image or computer could not be verified".to_owned(),
+        detail: format!("{error:#}\n\nNo disk changes were made."),
         notes: detected.notes.clone(),
     })?;
     let mut notes = detected.notes;
@@ -211,18 +169,28 @@ fn start_up(args: &cmdline::CmdlineArgs, rehearsal: bool) -> Result<ui::Context,
         rehearse_without_live_image(&mut snapshot, &mut notes);
     }
 
-    // A payload may ask to skip what can be skipped. A flashed image never can:
-    // there is nothing to skip *to*, because nothing has been answered yet.
-    let auto_install = detected
-        .provenance
-        .oobe()
-        .is_some_and(|oobe| oobe.install.auto_install || args.auto_install);
+    if !rehearsal
+        && args.stage_partuuid.is_none()
+        && detected
+            .provenance
+            .oobe()
+            .is_some_and(|payload| payload.schema_version >= 2)
+    {
+        return Err(ui::Blocker {
+            title: "The staging partition is missing".to_owned(),
+            detail: "Run the Migration Assistant again to create a matching boot entry.".to_owned(),
+            notes,
+        });
+    }
+    if args.auto_install {
+        notes.push("Confirm the migration on this computer before installing.".to_owned());
+    }
 
     Ok(ui::Context {
         provenance: detected.provenance,
         notes,
         snapshot,
-        auto_install,
+        auto_install: false,
         ids: new_ids(&system),
         online: util::network::has_default_route(),
     })
@@ -246,8 +214,20 @@ fn rehearse_without_live_image(
         .published_packages
         .get_or_insert_with(|| vec![engine::setup::PACKAGE.to_owned()]);
     snapshot.published_version.get_or_insert_with(String::new);
+    if snapshot.install_base_packages.is_empty() && snapshot.image.legacy {
+        snapshot.install_base_packages = [
+            "base",
+            "linux",
+            "linux-firmware",
+            "mkinitcpio",
+            "efibootmgr",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    }
     notes.push(
-        "rehearsal: pretending the live image ships the repository key, the manifest and the crownos-setup runner".to_owned(),
+        "Rehearsal uses sample package metadata when the live image is unavailable.".to_owned(),
     );
 }
 
@@ -338,6 +318,10 @@ fn print_plan(startup: Result<ui::Context, ui::Blocker>) -> ExitCode {
     };
 
     println!("mode:     {}", context.provenance.name());
+    println!("platform: {}", context.snapshot.image.platform.id());
+    if let Some(release) = &context.snapshot.published_version {
+        println!("release:  {release}");
+    }
     for note in &context.notes {
         println!("  {note}");
     }
@@ -354,13 +338,8 @@ fn print_plan(startup: Result<ui::Context, ui::Blocker>) -> ExitCode {
         });
 
     let built = match &context.provenance {
-        provenance::Provenance::WindowsInstaller { oobe, .. } => {
-            // Echoed back out rather than summarized: the clearest thing a log
-            // can say about a handoff file is the handoff file.
-            match oobe.to_json() {
-                Ok(json) => println!("--- oobe.json as parsed ---\n{json}"),
-                Err(error) => println!("could not re-serialize the payload: {error}"),
-            }
+        provenance::Provenance::Migration { oobe, .. } => {
+            println!("handoff:  v{} from {}", oobe.schema_version, oobe.host_os);
             plan(&PlanInput {
                 oobe,
                 snapshot: &context.snapshot,

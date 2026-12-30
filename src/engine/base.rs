@@ -33,7 +33,6 @@ pub const INSTALL_BASE_LIVE_PATH: &str = "/usr/share/crownos/install-base.packag
 pub const REQUIRED_CROWNOS: &[&str] = &[
     "snapper",
     "snap-pac",
-    "refind",
     "crownos-base",
     "crownos-release",
     "crownos-keyring",
@@ -100,9 +99,20 @@ const PACMAN_GNUPG_DIR: &str = "/etc/pacman.d/gnupg";
 /// `published`, except the `online` ones that the image does not carry. The
 /// steps' own packages must be in crownos-iso's `packages/system.list` or
 /// `packages/mirror.list`, or the live image cannot install offline.
-pub fn packages(install_base: &[String], published: &[String], online: &[String]) -> Vec<String> {
-    let mut packages: Vec<String> = [KERNEL, BTRFS_PACKAGE]
+pub fn packages(
+    arm: bool,
+    install_base: &[String],
+    published: &[String],
+    online: &[String],
+) -> Vec<String> {
+    let boot: &[&str] = if arm {
+        &["systemd"]
+    } else {
+        &[KERNEL, "refind"]
+    };
+    let mut packages: Vec<String> = [BTRFS_PACKAGE]
         .iter()
+        .chain(boot)
         .chain(REQUIRED_CROWNOS)
         .map(|name| (*name).to_owned())
         .chain(install_base.iter().cloned())
@@ -161,10 +171,15 @@ pub fn compressed_memory(root: &str, percent: u8) -> Vec<Cmd> {
 }
 
 /// Configure the Arch repositories for the installed system.
-pub fn configure_repositories(root: &str) -> Cmd {
+pub fn configure_repositories(root: &str, arm: bool) -> Cmd {
     Cmd::WriteFile {
         path: format!("{root}/etc/pacman.conf"),
-        contents: repos::PACMAN_CONF.to_owned(),
+        contents: if arm {
+            repos::PACMAN_CONF_ARM
+        } else {
+            repos::PACMAN_CONF
+        }
+        .to_owned(),
     }
 }
 
@@ -245,7 +260,7 @@ mod tests {
     #[test]
     fn every_install_gets_the_recovery_stack_and_the_published_packages() {
         let published = ["crownbar".to_owned(), "crownbar".to_owned()];
-        let packages = packages(&["base".to_owned()], &published, &[]);
+        let packages = packages(false, &["base".to_owned()], &published, &[]);
         for expected in REQUIRED_CROWNOS.iter().chain(&[BTRFS_PACKAGE, KERNEL]) {
             assert!(packages.iter().any(|p| p == expected), "{expected} missing");
         }
@@ -258,7 +273,7 @@ mod tests {
     #[test]
     fn online_packages_are_not_pacstrapped() {
         let published = ["crownbar".to_owned(), "crownos-voice".to_owned()];
-        let packages = packages(&[], &published, &["crownos-voice".to_owned()]);
+        let packages = packages(false, &[], &published, &["crownos-voice".to_owned()]);
         assert!(packages.iter().any(|p| p == "crownbar"));
         assert!(!packages.iter().any(|p| p == "crownos-voice"));
     }
@@ -318,7 +333,7 @@ mod tests {
 
     #[test]
     fn the_installed_system_updates_from_arch() {
-        let Cmd::WriteFile { path, contents } = configure_repositories("/mnt") else {
+        let Cmd::WriteFile { path, contents } = configure_repositories("/mnt", false) else {
             panic!("pacman.conf is a file");
         };
         assert_eq!(path, "/mnt/etc/pacman.conf");

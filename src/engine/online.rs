@@ -11,7 +11,7 @@ use super::plan::ESP_MOUNT_REL;
 
 /// The `-Syu` may replace the kernel, so it is copied onto the ESP again
 /// afterwards, as for the graphics packages.
-pub fn commands(root: &str, packages: &[String]) -> Vec<Cmd> {
+pub fn commands(root: &str, packages: &[String], arm: bool) -> Vec<Cmd> {
     let mut args = vec!["-Syu", "--needed", "--noconfirm", "--"];
     args.extend(packages.iter().map(String::as_str));
     vec![
@@ -20,7 +20,11 @@ pub fn commands(root: &str, packages: &[String]) -> Vec<Cmd> {
             contents: packages.iter().map(|name| format!("{name}\n")).collect(),
         },
         Cmd::best_effort(Cmd::chroot(root, "pacman", &args)),
-        boot::copy_kernel_to_esp(root, ESP_MOUNT_REL),
+        if arm {
+            super::arm_boot::refresh_kernel(root)
+        } else {
+            boot::copy_kernel_to_esp(root, ESP_MOUNT_REL)
+        },
     ]
 }
 
@@ -31,7 +35,7 @@ mod tests {
     #[test]
     fn the_list_is_recorded_before_a_best_effort_download() {
         let packages = ["crownos-voice".to_owned(), "crownos-ai-cpu".to_owned()];
-        let commands = commands("/mnt", &packages);
+        let commands = commands("/mnt", &packages, false);
 
         assert!(matches!(
             &commands[0],

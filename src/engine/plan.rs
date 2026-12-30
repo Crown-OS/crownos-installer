@@ -1,61 +1,17 @@
-//! Turning a handoff payload plus the disk's actual state into an ordered plan —
-//! or refusing to.
+//! Build an installation plan from the live system snapshot and user choices.
 //!
-//! This module contains no I/O. It takes an [`Oobe`] (what the user asked for,
-//! on the other side of a reboot) and a [`SystemSnapshot`] (what is really on the
-//! disk now) and returns either a [`Plan`] or a [`Refusal`]. That is deliberate
-//! and it is the single most important structural decision in this crate: every
-//! rule below is a pure function of two values, so every rule below is a unit
-//! test rather than a thing we hope someone noticed in review.
+//! [`plan`] handles migrations. The image and release must match the handoff.
+//! The ESP, host, and stage must resolve uniquely on one GPT disk. The free
+//! region must match the assistant's record within [`REGION_TOLERANCE`].
+//! Only a dedicated, adjacent stage can be reclaimed. That operation needs
+//! explicit permission and proof that the live system is in RAM. Current
+//! images create a private ESP. Legacy x86 media can share the host ESP.
 //!
-//! # The safety invariants
+//! [`plan_iso`] applies the requested disk edits before it selects free space.
+//! Intel Macs require a blank disk or free space prepared in macOS.
 //!
-//! In rough order of how bad it would be to get them wrong:
-//!
-//! 1. **The disk is located by PARTUUID, never by name.** The payload names the
-//!    ESP's partition GUID; the disk that partition belongs to *is* the target.
-//!    `/dev/sda` is a property of this boot's enumeration order and nothing else.
-//!    See [`locate_target`].
-//! 2. **A payload from a newer schema is refused.** Acting on a description you
-//!    only half understand is how the wrong partition gets erased.
-//!    [`Refusal::UnsupportedSchema`].
-//! 3. **`keep_windows: false` is refused outright.** This installer only ever
-//!    does dual-boot. A payload that says otherwise has lost its meaning
-//!    somewhere, and "wipe the disk" is not a reasonable reading of a corrupted
-//!    file. [`Refusal::WholeDiskInstallRefused`].
-//! 4. **The Windows partition is never touched.** It is looked up, checked to be
-//!    on the same disk, and then treated as immovable. Every generated step is
-//!    scanned afterwards to prove no destructive operation names it —
-//!    [`verify_nothing_pre_existing_is_destroyed`], which is a belt to the
-//!    braces of simply not emitting such a step.
-//! 5. **The free region has to be where we left it.** The payload records where
-//!    Windows said the freed space was; if the actual table disagrees by more
-//!    than [`REGION_TOLERANCE`], the disk changed under us and we stop.
-//!    [`Refusal::FreeRegionMismatch`] — "the disk is not in the state we left it
-//!    in" is a vastly better failure than partitioning blind.
-//! 6. **Nothing is written to the staging medium while the live system is still
-//!    reading from it.** If it is mounted and the payload is not in RAM, we
-//!    refuse ([`Refusal::StagingMediumStillInUse`]); if it is mounted and the
-//!    payload *is* in RAM, the plan unmounts it first, as its own auditable step.
-//! 7. **The staging partition is only reclaimed when all three of** the payload
-//!    asked for it, the payload is provably in RAM, and the partition sits
-//!    immediately after the new root partition **hold**. Otherwise the space is
-//!    left alone and the reason is recorded in [`Plan::warnings`].
-//! 8. **No pre-existing partition is destroyed.** The ESP is *written to* — that
-//!    is the whole point of a shared ESP — but only at the file level, and never
-//!    under `EFI/Microsoft`. Every other existing partition is untouched at
-//!    every level. See [`Impact`].
-//!
-//! # Why the plan is a value
-//!
-//! [`exec`](super::exec) is not allowed to decide anything. Every offset, every
-//! device node, every package name and every file's contents is fixed here, which
-//! means the confirmation screen can show the user the actual plan rather than a
-//! summary of one, a dry run is a faithful rehearsal rather than an approximation,
-//! and the install log is a diff away from the plan that produced it.
-//!
-//! The one thing a plan does not carry is the password — see
-//! [`Secrets`](super::exec::Secrets).
+//! Both paths prepare the steps for review before [`exec`](super::exec)
+//! checks the system again. Passwords stay outside the plan.
 
 use std::fmt;
 
@@ -77,6 +33,7 @@ use super::btrfs;
 use super::graphics::{self, GraphicsPlan};
 use super::probe::{Disk, Gap, Partition, SystemSnapshot};
 use super::setup;
+use install_platform::Platform;
 
 // --- MARK: Constants ---
 
@@ -130,7 +87,8 @@ pub const ROOT_MOUNT: &str = "/mnt";
 /// initramfs are copied onto it explicitly instead — see [`Step::InstallKernel`].
 pub const ESP_MOUNT_REL: &str = "/efi";
 
-/// GPT type GUID for a discoverable x86-64 root partition.
+/// Root partition types from the Discoverable Partitions Specification.
+pub const TYPE_LINUX_ROOT_ARM64: &str = "b921b045-1df0-41c3-af44-4c6f280d3fae";
 pub const TYPE_LINUX_ROOT_X86_64: &str = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709";
 /// GPT type GUID for a Linux swap partition.
 pub const TYPE_LINUX_SWAP: &str = "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f";
@@ -275,23 +233,37 @@ pub struct PlanInput<'a> {
 /// and so each one can have a test named after it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    Incompatible(&'static str),
     /// The payload was written by a newer version of the schema than this build
     /// understands.
-    UnsupportedSchema { found: u32, understood: u32 },
+    UnsupportedSchema {
+        found: u32,
+        understood: u32,
+    },
     /// `keep_windows` was not set. This installer does not do whole-disk
     /// installs, at all, ever.
     WholeDiskInstallRefused,
     /// No partition anywhere has the ESP's PARTUUID, so the target disk cannot
     /// be identified.
-    EspNotFound { partuuid: String },
+    EspNotFound {
+        partuuid: String,
+    },
     /// The disk holding the ESP is not GPT, which means the payload's PARTUUIDs
     /// describe a table that no longer exists.
-    NotGpt { disk: String, table: String },
+    NotGpt {
+        disk: String,
+        table: String,
+    },
     /// The Windows partition is not on the disk we found the ESP on.
-    WindowsPartitionNotFound { partuuid: String, disk: String },
+    WindowsPartitionNotFound {
+        partuuid: String,
+        disk: String,
+    },
     /// The payload says a whole partition was staged, and there is no such
     /// partition.
-    StagingPartitionNotFound { partuuid: String },
+    StagingPartitionNotFound {
+        partuuid: String,
+    },
     /// Something still has the staging medium mounted, and the live system has
     /// not been copied into RAM, so it is still being read from.
     StagingMediumStillInUse {
@@ -299,7 +271,9 @@ pub enum Refusal {
         mounted_at: Vec<String>,
     },
     /// The disk has no unallocated space at all.
-    NoFreeRegion { disk: String },
+    NoFreeRegion {
+        disk: String,
+    },
     /// The unallocated space is not where the payload said it would be.
     FreeRegionMismatch {
         expected_start_bytes: u64,
@@ -323,7 +297,10 @@ pub enum Refusal {
     /// A generated step would destroy a partition that was already on the disk.
     /// This should be impossible; it is checked because "should be impossible"
     /// is not a safety property.
-    WouldDestroyExistingPartition { device: String, step: String },
+    WouldDestroyExistingPartition {
+        device: String,
+        step: String,
+    },
     /// The live image lacks something every installed system needs to receive
     /// updates: the repository's signing key, or the published manifest.
     IncompleteImage {
@@ -331,24 +308,37 @@ pub enum Refusal {
         path: &'static str,
     },
     /// The account details will not survive `useradd`.
-    InvalidUsername { username: String, reason: String },
+    InvalidUsername {
+        username: String,
+        reason: String,
+    },
     /// The hostname will not survive `hostnamectl`.
-    InvalidHostname { hostname: String, reason: String },
+    InvalidHostname {
+        hostname: String,
+        reason: String,
+    },
 
     // --- ISO installs only. See `plan_iso`. ---
     /// No disk was chosen, or the chosen one is no longer there.
-    NoTargetDisk { disk: String },
+    NoTargetDisk {
+        disk: String,
+    },
     /// The free region the user picked is not free any more.
-    ChosenRegionNotFree { start_sector: u64 },
+    ChosenRegionNotFree {
+        start_sector: u64,
+    },
     /// A queued partition-editor operation was refused. Carried as a string
     /// because [`OpRefusal`](super::disks::OpRefusal) explains itself far better
     /// than a planner-level restatement of it could.
-    EditRefused { detail: String },
+    EditRefused {
+        detail: String,
+    },
 }
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Incompatible(reason) => f.write_str(reason),
             Self::UnsupportedSchema { found, understood } => write!(
                 f,
                 "This installer understands handoff schema {understood}, and the \
@@ -358,14 +348,14 @@ impl fmt::Display for Refusal {
             ),
             Self::WholeDiskInstallRefused => write!(
                 f,
-                "The handoff file does not say to keep Windows. This installer only \
+                "The handoff file does not preserve the existing system. This installer only \
                  ever installs alongside an existing system, so it has stopped \
                  rather than guess what that means."
             ),
             Self::EspNotFound { partuuid } => write!(
                 f,
                 "No partition on this machine has the identifier {partuuid}. That is \
-                 the EFI System Partition the Windows installer recorded, and it is \
+                 the EFI System Partition the Migration Assistant recorded, and it is \
                  how the target disk is identified — without it there is nothing safe \
                  to install to."
             ),
@@ -377,8 +367,8 @@ impl fmt::Display for Refusal {
             ),
             Self::WindowsPartitionNotFound { partuuid, disk } => write!(
                 f,
-                "The Windows partition {partuuid} is not on {disk}. The disk is not \
-                 in the state the Windows installer left it in, and continuing would \
+                "The existing system partition {partuuid} is not on {disk}. The disk is not \
+                 in the state the Migration Assistant left it in, and continuing would \
                  mean partitioning a disk we cannot account for."
             ),
             Self::StagingPartitionNotFound { partuuid } => write!(
@@ -399,7 +389,7 @@ impl fmt::Display for Refusal {
             ),
             Self::NoFreeRegion { disk } => write!(
                 f,
-                "{disk} has no unallocated space. The room the Windows installer \
+                "{disk} has no unallocated space. The room the Migration Assistant \
                  freed is gone — something has used it since."
             ),
             Self::FreeRegionMismatch {
@@ -410,7 +400,7 @@ impl fmt::Display for Refusal {
                 tolerance_bytes,
             } => write!(
                 f,
-                "The disk is not in the state we left it in. Windows freed {} at \
+                "The disk is not in the state we left it in. The Migration Assistant recorded {} at \
                  offset {}, and the largest unallocated region now is {} at offset \
                  {} — further apart than the {} of slack this check allows. Nothing \
                  has been changed.",
@@ -496,6 +486,17 @@ pub struct NewPartition {
     pub sector_size: u32,
 }
 
+impl From<&NewPartition> for ExistingPartition {
+    fn from(partition: &NewPartition) -> Self {
+        Self {
+            number: partition.number,
+            path: partition.path.clone(),
+            partuuid: partition.partuuid.clone(),
+            size_bytes: partition.size_bytes(),
+        }
+    }
+}
+
 impl NewPartition {
     pub fn sectors(&self) -> u64 {
         self.end_sector - self.start_sector + 1
@@ -533,6 +534,7 @@ pub enum Reclaim {
 /// An ordered, complete description of an install.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
+    pub approved: Box<SystemSnapshot>,
     /// The disk, located by PARTUUID and never by name.
     pub disk: String,
     pub sector_size: u32,
@@ -790,8 +792,9 @@ pub enum Role {
 }
 
 impl Role {
-    fn gpt_type_and_name(self) -> (&'static str, &'static str) {
+    fn gpt_type_and_name(self, arm: bool) -> (&'static str, &'static str) {
         match self {
+            Self::Root if arm => (TYPE_LINUX_ROOT_ARM64, ROOT_PARTLABEL),
             Self::Root => (TYPE_LINUX_ROOT_X86_64, ROOT_PARTLABEL),
             Self::Swap => (TYPE_LINUX_SWAP, SWAP_PARTLABEL),
             Self::Boot => (TYPE_EFI_SYSTEM, BOOT_PARTLABEL),
@@ -914,6 +917,19 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
         });
     }
 
+    let image = input.snapshot.image;
+    if (oobe.schema_version == 1 && image.platform != Platform::X86_64)
+        || (oobe.schema_version == crate::oobe::SCHEMA_VERSION
+            && (oobe.platform != image.platform.id()
+                || input.snapshot.published_version.as_deref() != Some(&oobe.release_version)
+                || !matches!(oobe.host_os.as_str(), "linux" | "windows")))
+        || image.platform == Platform::MacIntel
+    {
+        return Err(Refusal::Incompatible(
+            "This handoff requires another CrownOS platform or release. Restart the Migration Assistant.",
+        ));
+    }
+
     // 2. This installer does dual-boot. Nothing else.
     if !oobe.install.keep_windows {
         return Err(Refusal::WholeDiskInstallRefused);
@@ -935,9 +951,23 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
         });
     }
 
+    if disk.sector_size != oobe.target.logical_sector_size
+        || oobe
+            .target
+            .disk_guid
+            .as_ref()
+            .is_some_and(|id| disk.disk_guid.as_ref() != Some(id))
+        || esp.type_guid.as_deref() != Some(TYPE_EFI_SYSTEM)
+        || esp.fstype.as_deref() != Some("vfat")
+    {
+        return Err(Refusal::Incompatible(
+            "The disk identity, sector size, or EFI partition changed. Restart the Migration Assistant.",
+        ));
+    }
+
     // 4. The partition we must not touch has to be here, on this disk. If it is
     //    not, the disk we are looking at is not the disk that was described.
-    let windows = disk
+    let host = disk
         .partition(&oobe.target.windows_partuuid)
         .ok_or_else(|| Refusal::WindowsPartitionNotFound {
             partuuid: oobe.target.windows_partuuid.clone(),
@@ -954,22 +984,57 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
         })?,
     };
 
+    if host.path == esp.path
+        || host.path == staging.path
+        || input
+            .snapshot
+            .find_partition(&oobe.target.windows_partuuid)
+            .is_none()
+        || input
+            .snapshot
+            .find_partition(&oobe.staging.partuuid)
+            .is_none()
+        || (oobe.staging.kind == StagingKind::Esp
+            && oobe.staging.partuuid != oobe.target.esp_partuuid)
+        || (oobe.staging.kind == StagingKind::Partition
+            && (esp.path == staging.path
+                || staging.label.as_deref() != Some("CROWNSTAGE")
+                || staging.fstype.as_deref() != Some("vfat")
+                || staging.type_guid.as_deref() != Some("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")))
+    {
+        return Err(Refusal::Incompatible(
+            "The host or staging partition changed. Restart the Migration Assistant.",
+        ));
+    }
     let mut warnings = Vec::new();
 
-    // 6. Is the free space where Windows said it would be?
+    // 6. Is the free space where the assistant said it would be?
     let region = choose_region(disk, oobe, staging, &mut warnings)?;
 
     // 7. Lay the new partitions out inside it.
     let layout = lay_out(
         disk,
         region,
-        PartitionSizes::for_swap(oobe.install.swap),
+        PartitionSizes {
+            boot_bytes: (!image.legacy).then_some(BOOT_BYTES),
+            ..PartitionSizes::for_swap(oobe.install.swap)
+        },
         &input.ids,
     )?;
 
+    if let SwapPlan::File { size_bytes } = oobe.install.swap
+        && (size_bytes == 0 || size_bytes > layout.root.size_bytes().saturating_sub(MIN_ROOT_BYTES))
+    {
+        return Err(Refusal::SwapDoesNotFit {
+            swap_bytes: size_bytes,
+            region_bytes: layout.root.size_bytes(),
+            min_root_bytes: MIN_ROOT_BYTES,
+        });
+    }
+
     // 8. Decide what happens to the staging medium, and whether we are allowed
     //    to write to it at all.
-    let payload_in_ram = input.snapshot.payload_is_in_ram(staging);
+    let payload_in_ram = input.snapshot.payload_is_in_ram();
     let staging_mounts: Vec<String> = input
         .snapshot
         .mounts_backed_by(staging)
@@ -984,10 +1049,16 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
     // explanation, and "the live system never made it into RAM" is a real
     // problem with this boot rather than a detail to paper over.
     //
-    // The ESP counts unconditionally, because the boot loader goes there.
-    let wants_to_write_to_staging =
-        oobe.staging.kind == StagingKind::Esp || oobe.staging.reclaim_after_install;
-    if wants_to_write_to_staging && !staging_mounts.is_empty() && !payload_in_ram {
+    // Only legacy x86 images share the host ESP.
+    let shared_esp_stage = layout.boot.is_none() && oobe.staging.kind == StagingKind::Esp;
+    let wants_to_write_to_staging = shared_esp_stage || oobe.staging.reclaim_after_install;
+    if wants_to_write_to_staging
+        && !staging_mounts.is_empty()
+        && (!payload_in_ram
+            || staging_mounts
+                .iter()
+                .any(|target| target != super::probe::BOOTMNT))
+    {
         return Err(Refusal::StagingMediumStillInUse {
             partuuid: staging.partuuid.clone().unwrap_or_default(),
             mounted_at: staging_mounts,
@@ -997,8 +1068,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
     let reclaim = decide_reclaim(disk, oobe, staging, &layout, payload_in_ram);
 
     // What the plan will *actually* write to the staging partition.
-    let writes_to_staging =
-        oobe.staging.kind == StagingKind::Esp || matches!(reclaim, Reclaim::GrowRootOver { .. });
+    let writes_to_staging = shared_esp_stage || matches!(reclaim, Reclaim::GrowRootOver { .. });
 
     let mut steps = Vec::new();
     if writes_to_staging && !staging_mounts.is_empty() {
@@ -1016,7 +1086,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
         }
     }
 
-    if oobe.target.esp_size_bytes < COMFORTABLE_ESP_BYTES {
+    if layout.boot.is_none() && oobe.target.esp_size_bytes < COMFORTABLE_ESP_BYTES {
         warnings.push(format!(
             "The shared EFI partition is only {}. CrownOS needs room for its kernel \
              and the copy kept for the rollback entry; on this partition the rollback \
@@ -1025,16 +1095,22 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
         ));
     }
 
-    let esp_record = ExistingPartition {
-        number: esp.number,
-        path: esp.path.clone(),
-        partuuid: esp.partuuid.clone().unwrap_or_default(),
-        size_bytes: disk.bytes(esp.sectors),
+    let esp_record = match &layout.boot {
+        Some(boot) => ExistingPartition::from(boot),
+        None => ExistingPartition {
+            number: esp.number,
+            path: esp.path.clone(),
+            partuuid: esp.partuuid.clone().unwrap_or_default(),
+            size_bytes: disk.bytes(esp.sectors),
+        },
     };
 
     steps.extend(build_steps(
         disk,
-        oobe,
+        Settings {
+            install: &oobe.install,
+            locale: &oobe.locale,
+        },
         &layout,
         &esp_record,
         &reclaim,
@@ -1043,27 +1119,28 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan, Refusal> {
     ));
 
     let plan = Plan {
+        approved: Box::new(input.snapshot.clone()),
         disk: disk.path.clone(),
         sector_size: disk.sector_size,
         disk_size_bytes: disk.bytes(disk.last_usable_sector + 1),
         root: layout.root,
         swap_partition: layout.swap,
-        boot_partition: None,
+        boot_partition: layout.boot,
         swap_file_bytes: match oobe.install.swap {
             SwapPlan::File { size_bytes } => Some(size_bytes),
             _ => None,
         },
         esp: esp_record,
         windows: Some(ExistingPartition {
-            number: windows.number,
-            path: windows.path.clone(),
-            partuuid: windows.partuuid.clone().unwrap_or_default(),
-            size_bytes: disk.bytes(windows.sectors),
+            number: host.number,
+            path: host.path.clone(),
+            partuuid: host.partuuid.clone().unwrap_or_default(),
+            size_bytes: disk.bytes(host.sectors),
         }),
         reclaim,
         account: input.account.clone(),
         locale: oobe.locale.clone(),
-        windows_bytes: disk.bytes(windows.sectors),
+        windows_bytes: disk.bytes(host.sectors),
         steps,
         warnings,
         // A payload-driven install never edits the table freely: every
@@ -1102,6 +1179,48 @@ fn check_image(snapshot: &SystemSnapshot) -> Result<(), Refusal> {
             missing: "release version",
             path: base::MANIFEST_LIVE_PATH,
         });
+    }
+    if snapshot.image.is_arm()
+        && !["linux-aarch64", "archlinuxarm-keyring"]
+            .iter()
+            .all(|required| {
+                snapshot
+                    .install_base_packages
+                    .iter()
+                    .any(|package| package == required)
+            })
+    {
+        return Err(Refusal::Incompatible(
+            "The ARM image needs the ARM kernel and repository keyring.",
+        ));
+    }
+    let platform = format!("crownos-platform-{}", snapshot.image.platform.id());
+    let published = snapshot.published_packages.as_deref().unwrap_or_default();
+    if published
+        .iter()
+        .chain(&snapshot.install_base_packages)
+        .chain(&snapshot.published_online)
+        .any(|name| {
+            (name.starts_with("crownos-platform-") && (name != &platform || snapshot.image.legacy))
+                || (snapshot.image.is_arm()
+                    && (name == "linux"
+                        || name == "refind"
+                        || name.starts_with("lib32-")
+                        || name == "intel-ucode"
+                        || name == "amd-ucode"))
+        })
+        || (!snapshot.image.legacy
+            && (!published.contains(&platform)
+                || !published.iter().any(|package| package == "crownos-base")
+                || snapshot.published_online.contains(&platform)
+                || snapshot
+                    .published_online
+                    .iter()
+                    .any(|package| package == "crownos-base")))
+    {
+        return Err(Refusal::Incompatible(
+            "This image does not have the correct offline packages for this computer.",
+        ));
     }
     if snapshot.install_base_packages.is_empty() {
         return Err(Refusal::IncompleteImage {
@@ -1301,6 +1420,21 @@ fn lay_out(
     sizes: PartitionSizes,
     ids: &NewIds,
 ) -> Result<Layout, Refusal> {
+    let candidates = [&ids.root_partuuid, &ids.boot_partuuid, &ids.swap_partuuid];
+    if candidates.iter().enumerate().any(|(index, id)| {
+        !crate::oobe::valid_partuuid(id)
+            || disk.partition(id).is_some()
+            || candidates[..index].contains(id)
+    }) {
+        return Err(Refusal::Incompatible(
+            "The new partition identifiers are invalid or already in use.",
+        ));
+    }
+    if sizes.swap_bytes == Some(0) {
+        return Err(Refusal::Incompatible(
+            "A swap partition needs a positive size.",
+        ));
+    }
     let align = (ALIGNMENT_BYTES / u64::from(disk.sector_size)).max(1);
     let start = align_up(region.start_sector, align);
     // The last usable sector, rounded *down* to an alignment boundary minus one,
@@ -1399,7 +1533,7 @@ fn unused_partition_numbers(disk: &Disk) -> impl Iterator<Item = u32> + '_ {
 /// region would be simpler and would need no resize at all. It is not done
 /// because the staged medium is the only thing that can boot this installer
 /// again: an install that fails half way through is recoverable while the
-/// staging partition still exists, and needs the Windows installer run again if
+/// staging partition still exists, and needs the Migration Assistant run again if
 /// it does not.
 fn decide_reclaim(
     disk: &Disk,
@@ -1411,11 +1545,7 @@ fn decide_reclaim(
     let keep = |reason: String| Reclaim::Keep { reason };
 
     if !oobe.staging.reclaim_after_install {
-        return keep(
-            "The installer files are on the EFI System Partition, which has to stay \
-             where it is."
-                .to_owned(),
-        );
+        return keep("The Migration Assistant requested that its files stay in place.".to_owned());
     }
     if oobe.staging.kind != StagingKind::Partition {
         return keep(
@@ -1426,9 +1556,7 @@ fn decide_reclaim(
     }
     if !payload_in_ram {
         return keep(format!(
-            "The installer is still reading from {}, so that partition will be left \
-             in place. You can delete it from Disk Management once CrownOS has \
-             started.",
+            "The live system may still need {}. That partition will stay in place.",
             staging.path
         ));
     }
@@ -1441,10 +1569,7 @@ fn decide_reclaim(
     let adjacent = staging.start_sector > root_end && staging.start_sector - root_end <= align + 1;
     if !adjacent {
         return keep(format!(
-            "{} sits before the CrownOS partition rather than after it, so \
-             reclaiming its space would mean moving the whole filesystem. It will be \
-             left in place; you can delete it from Disk Management once CrownOS has \
-             started.",
+            "{} sits before the CrownOS partition. It will stay in place because the root filesystem cannot grow into it.",
             staging.path
         ));
     }
@@ -1461,10 +1586,15 @@ fn decide_reclaim(
     }
 }
 
+struct Settings<'a> {
+    install: &'a crate::oobe::Install,
+    locale: &'a Locale,
+}
+
 /// The ordered steps. Pure assembly — every decision was made above.
 fn build_steps(
     disk: &Disk,
-    oobe: &Oobe,
+    settings: Settings<'_>,
     layout: &Layout,
     esp: &ExistingPartition,
     reclaim: &Reclaim,
@@ -1480,7 +1610,7 @@ fn build_steps(
             .in_creation_order()
             .into_iter()
             .map(|(partition, role)| {
-                let (type_guid, name) = role.gpt_type_and_name();
+                let (type_guid, name) = role.gpt_type_and_name(snapshot.image.is_arm());
                 Step::CreatePartition {
                     disk: disk.path.clone(),
                     partition: partition.clone(),
@@ -1520,7 +1650,7 @@ fn build_steps(
         at: esp_mount,
     });
 
-    steps.extend(system_steps(disk, oobe, layout, esp, account, snapshot));
+    steps.extend(system_steps(disk, settings, layout, esp, account, snapshot));
 
     steps.push(Step::Unmount { at: root_mount });
 
@@ -1555,34 +1685,43 @@ fn build_steps(
 /// Everything between mounting the target and unmounting it.
 fn system_steps(
     disk: &Disk,
-    oobe: &Oobe,
+    settings: Settings<'_>,
     layout: &Layout,
     esp: &ExistingPartition,
     account: &Account,
     snapshot: &SystemSnapshot,
 ) -> Vec<Step> {
     let root = ROOT_MOUNT.to_owned();
-    let ai_level = AiLevel::from(&oobe.install);
+    let arm = snapshot.image.is_arm();
+    let ai_level = AiLevel::from(settings.install);
+    let accelerators = if arm {
+        &[][..]
+    } else {
+        &snapshot.accelerators[..]
+    };
     let acceleration = (ai_level.features() == AiFeatures::Enabled && snapshot.ai_shipped)
-        .then(|| ai::ai_plan(&snapshot.accelerators));
+        .then(|| ai::ai_plan(accelerators));
     let ai_setup = AiSetup::new(
         ai_level,
         &snapshot.ai_app_packages,
-        snapshot.has_nvidia_gpu(),
+        !arm && snapshot.has_nvidia_gpu(),
         acceleration,
     );
-    let graphics_plan = graphics::graphics_plan(&snapshot.accelerators);
+    let graphics_plan = graphics::graphics_plan(accelerators);
     let setup_shipped = snapshot.setup_shipped();
-    let esp_origin = if layout.boot.is_some() {
+    let esp_origin = if snapshot.image.platform == Platform::MacIntel {
+        EspOrigin::CreatedOnMac
+    } else if layout.boot.is_some() {
         EspOrigin::Created
     } else {
         EspOrigin::Shared
     };
-    let google_play = match oobe.install.android_apps {
+    let google_play = match settings.install.android_apps {
         AndroidApps::Enabled { google_play } if snapshot.android_available => Some(google_play),
         _ => None,
     };
     let mut packages = base::packages(
+        arm,
         &snapshot.install_base_packages,
         snapshot.published_packages.as_deref().unwrap_or_default(),
         &snapshot.published_online,
@@ -1613,7 +1752,7 @@ fn system_steps(
         Step::GenerateFstab { root: root.clone() },
     ];
 
-    if let SwapPlan::File { size_bytes } = oobe.install.swap {
+    if let SwapPlan::File { size_bytes } = settings.install.swap {
         steps.push(Step::CreateSwapFile {
             root: root.clone(),
             size_bytes,
@@ -1627,15 +1766,15 @@ fn system_steps(
         },
         Step::ConfigureLocale {
             root: root.clone(),
-            locale: oobe.locale.locale.clone(),
+            locale: settings.locale.locale.clone(),
         },
         Step::ConfigureKeymap {
             root: root.clone(),
-            keymap: oobe.locale.keymap.clone(),
+            keymap: settings.locale.keymap.clone(),
         },
         Step::ConfigureTimezone {
             root: root.clone(),
-            timezone: oobe.locale.timezone.clone(),
+            timezone: settings.locale.timezone.clone(),
         },
         Step::ConfigureHostname {
             root: root.clone(),
@@ -1646,7 +1785,7 @@ fn system_steps(
             root: root.clone(),
             esp_rel: ESP_MOUNT_REL.to_owned(),
             root_partuuid: layout.root.partuuid.clone(),
-            kernel_cmdline: format!("root=PARTUUID={} rw", layout.root.partuuid),
+            kernel_cmdline: snapshot.kernel_cmdline(&layout.root.partuuid),
             origin: esp_origin,
             disk: disk.path.clone(),
             esp_number: esp.number,
@@ -1693,19 +1832,25 @@ fn system_steps(
     if setup_shipped {
         steps.push(Step::ConfigureSetup {
             root: root.clone(),
-            config: setup::setup_config(&oobe.install),
+            config: setup::setup_config(settings.install, arm),
         });
     }
-    let windows_apps =
-        (oobe.install.windows_apps == WindowsApps::Enabled).then_some(base::WINDOWS_APPS_SERVICE);
-    let gaming = (oobe.install.gaming == Gaming::Enabled).then_some(base::GAMING_SERVICE);
+    let windows_apps = (!arm && settings.install.windows_apps == WindowsApps::Enabled)
+        .then_some(base::WINDOWS_APPS_SERVICE);
+    let gaming =
+        (!arm && settings.install.gaming == Gaming::Enabled).then_some(base::GAMING_SERVICE);
     let setup_runner = setup_shipped.then_some(setup::SERVICE);
     // After the best-effort graphics transaction above: a `[crownos]` listed
     // before its server resolves would make it fail at the database sync. The
     // CrownOS packages that the image does not carry need `[crownos]`.
+    let channel = manifest::channel_for(snapshot.published_version.as_deref().unwrap_or_default());
     steps.push(Step::AddCrownosRepository {
         root: root.clone(),
-        channel: manifest::channel_for(snapshot.published_version.as_deref().unwrap_or_default()),
+        channel: if snapshot.image.legacy {
+            channel
+        } else {
+            format!("{}/{channel}", snapshot.image.platform.id())
+        },
     });
     if !online_packages.is_empty() {
         steps.push(Step::InstallOnlinePackages {
@@ -1929,6 +2074,15 @@ pub fn plan_iso(input: &IsoInput<'_>) -> Result<Plan, Refusal> {
         });
     }
 
+    if input.snapshot.image.platform == Platform::MacIntel
+        && !disk.is_blank()
+        && !input.edits.is_empty()
+    {
+        return Err(Refusal::Incompatible(
+            "On an Intel Mac, make free space in macOS before installing. CrownOS cannot change existing Mac partitions.",
+        ));
+    }
+
     // Every safety rule about editing partitions lives in `disks`, and is
     // applied here by calling it rather than by restating it.
     let projection =
@@ -1968,24 +2122,30 @@ pub fn plan_iso(input: &IsoInput<'_>) -> Result<Plan, Refusal> {
         },
         &input.ids,
     )?;
-    let boot = layout
-        .boot
-        .as_ref()
-        .expect("lay_out places a boot partition whenever it is given a size");
-    let esp_record = ExistingPartition {
-        number: boot.number,
-        path: boot.path.clone(),
-        partuuid: boot.partuuid.clone(),
-        size_bytes: boot.size_bytes(),
-    };
+    let esp_record =
+        layout
+            .boot
+            .as_ref()
+            .map(ExistingPartition::from)
+            .ok_or(Refusal::Incompatible(
+                "The selected region needs a new boot partition.",
+            ))?;
 
-    // `build_steps` is parameterised by an `Oobe`, so the layout is assembled
-    // into one. `Oobe` is the crate's word for "the decisions an install was
-    // made from"; the only difference on this path is who made them.
-    let swap = swap_bytes.map_or(SwapPlan::None, |size_bytes| SwapPlan::Partition {
-        size_bytes,
-    });
-    let synthesized = synthesize_oobe(input, projected, swap, &esp_record);
+    let install = crate::oobe::Install {
+        auto_install: false,
+        allocated_bytes: projected.bytes(region.sectors),
+        keep_windows: true,
+        swap: swap_bytes.map_or(SwapPlan::None, |size_bytes| SwapPlan::Partition {
+            size_bytes,
+        }),
+        ai_features: input.ai_level.features(),
+        ai_level: Some(input.ai_level),
+        windows_apps: input.windows_apps,
+        gaming: input.gaming,
+        browser: input.browser,
+        developer_tools: input.developer_tools,
+        android_apps: input.android_apps,
+    };
 
     if projected.partitions.iter().any(|p| p.fstype.is_some()) {
         warnings.push(
@@ -2014,13 +2174,14 @@ pub fn plan_iso(input: &IsoInput<'_>) -> Result<Plan, Refusal> {
     // runs off a removable stick, and the space on it is not this machine's to
     // give back.
     let reclaim = Reclaim::Keep {
-        reason: "This install was started from a CrownOS image rather than from Windows, \
-                 so there is no installer partition on this disk to reclaim."
-            .to_owned(),
+        reason: "This CrownOS image has no installer partition to reclaim.".to_owned(),
     };
     steps.extend(build_steps(
         projected,
-        &synthesized,
+        Settings {
+            install: &install,
+            locale: &input.locale,
+        },
         &layout,
         &esp_record,
         &reclaim,
@@ -2029,6 +2190,7 @@ pub fn plan_iso(input: &IsoInput<'_>) -> Result<Plan, Refusal> {
     ));
 
     let plan = Plan {
+        approved: Box::new(input.snapshot.clone()),
         disk: disk.path.clone(),
         sector_size: projected.sector_size,
         disk_size_bytes: projected.bytes(projected.last_usable_sector + 1),
@@ -2056,72 +2218,6 @@ pub fn plan_iso(input: &IsoInput<'_>) -> Result<Plan, Refusal> {
     verify_nothing_pre_existing_is_destroyed(&plan, disk)?;
 
     Ok(plan)
-}
-
-/// The ISO install's decisions, as the [`Oobe`] the shared planning helpers read.
-///
-/// The fields that describe the *other* side of a handoff — `target`'s expected
-/// free region, and `staging` — are filled from the projection so that they
-/// describe this disk truthfully rather than describing nothing. Nothing
-/// downstream of here reads them (`build_steps` reads `install.swap` and
-/// `locale`), and filling them with zeroes would be a value
-/// that looks like an answer.
-fn synthesize_oobe(
-    input: &IsoInput<'_>,
-    projected: &Disk,
-    swap: SwapPlan,
-    esp: &ExistingPartition,
-) -> Oobe {
-    Oobe {
-        schema_version: crate::oobe::SCHEMA_VERSION,
-        generated_by: format!(
-            "crownos-installer {} (no handoff payload — choices made on this machine)",
-            env!("CARGO_PKG_VERSION")
-        ),
-        generated_at_unix: 0,
-        install: crate::oobe::Install {
-            // Never true here: `auto_install` means "the Windows side already
-            // asked these questions", and on this path nobody has.
-            auto_install: false,
-            allocated_bytes: 0,
-            swap,
-            // Not consulted — `plan_iso` never calls the check that reads it —
-            // but true is the honest value: an ISO install preserves everything
-            // the user did not explicitly delete in the editor.
-            keep_windows: true,
-            ai_features: input.ai_level.features(),
-            ai_level: Some(input.ai_level),
-            windows_apps: input.windows_apps,
-            gaming: input.gaming,
-            browser: input.browser,
-            developer_tools: input.developer_tools,
-            android_apps: input.android_apps,
-        },
-        target: crate::oobe::Target {
-            esp_partuuid: esp.partuuid.clone(),
-            esp_size_bytes: esp.size_bytes,
-            windows_partuuid: String::new(),
-            disk_guid: projected.disk_guid.clone(),
-            windows_disk_number: 0,
-            expected_free_start_bytes: projected.bytes(input.region_start_sector),
-            expected_free_bytes: projected
-                .free_gaps()
-                .iter()
-                .find(|gap| gap.start_sector == input.region_start_sector)
-                .map_or(0, |gap| projected.bytes(gap.sectors)),
-            logical_sector_size: projected.sector_size,
-        },
-        staging: crate::oobe::Staging {
-            kind: StagingKind::Esp,
-            partuuid: String::new(),
-            base_dir: String::new(),
-            // The live medium is a removable stick that is not part of this
-            // disk. There is nothing here to reclaim.
-            reclaim_after_install: false,
-        },
-        user: None,
-        locale: input.locale.clone(),
-    }
 }
 
 // --- MARK: Arithmetic ---
@@ -2154,7 +2250,10 @@ pub fn bytes(value: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod platforms;
+
     use super::*;
+    use crate::engine::ai_level::LevelApps;
     use crate::engine::probe::{self, BOOTMNT, fixture};
     use crate::oobe::{Install, Staging, Target};
 
@@ -2176,6 +2275,9 @@ mod tests {
     fn payload() -> Oobe {
         Oobe {
             schema_version: crate::oobe::SCHEMA_VERSION,
+            platform: "x86_64".to_owned(),
+            host_os: "windows".to_owned(),
+            release_version: "0.1.12".to_owned(),
             generated_by: "windows-migration-assistant 0.1.0".to_owned(),
             generated_at_unix: 1_756_000_000,
             install: Install {
@@ -2384,9 +2486,8 @@ mod tests {
 
     #[test]
     fn an_older_schema_is_still_installable() {
-        // `is_supported` accepts anything at or below our version, and the
-        // planner must not add a second, stricter opinion.
-        assert!(plan_with(|o| o.schema_version = 0).is_ok());
+        assert!(plan_with(|o| o.schema_version = 1).is_ok());
+        assert!(plan_with(|o| o.schema_version = 0).is_err());
     }
 
     // --- MARK: Refusal: keep_windows ---

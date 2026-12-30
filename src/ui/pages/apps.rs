@@ -1,7 +1,8 @@
 //! Either flow: the web browser, the coding agents and the apps from other
 //! systems the new install gets.
 
-use crownos_config::system::{self, DeveloperTool};
+use crate::engine::setup;
+use crownos_config::system::DeveloperTool;
 use crownui::prelude::{Cx, Signal, Styled, View, hstack, vstack};
 
 use crate::oobe::{AndroidApps, Browser, Gaming, WindowsApps};
@@ -27,6 +28,11 @@ const BACKGROUND_SETUP: &str = "Windows apps, Android apps, coding agents, Chrom
      later in Settings.";
 
 pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
+    let arm = wizard.with_untracked(cx, |wizard| {
+        wizard
+            .context()
+            .is_some_and(|context| context.snapshot.image.is_arm())
+    });
     let setup_shipped = wizard.with_untracked(cx, |wizard| {
         wizard
             .context()
@@ -37,11 +43,12 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
             "Pick your browser",
             BROWSER_ORDER
                 .iter()
+                .filter(|&&browser| !arm || setup::arm_browser(browser) == browser)
                 .map(|&browser| browser_card(cx, wizard, browser).boxed())
                 .collect(),
         )
     });
-    let tools = setup_shipped.then(|| {
+    let tools = (setup_shipped && !arm).then(|| {
         group(
             "Pick your coding agents",
             DeveloperTool::ALL
@@ -55,24 +62,36 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
             .context()
             .is_some_and(|context| context.snapshot.android_available)
     });
-    let mut platform_cards = vec![windows_apps_card(cx, wizard).boxed()];
-    platform_cards.push(gaming_card(cx, wizard).boxed());
+    let mut platform_cards = Vec::new();
+    if !arm {
+        platform_cards.push(windows_apps_card(cx, wizard).boxed());
+        platform_cards.push(gaming_card(cx, wizard).boxed());
+    }
     if android_available {
         platform_cards.push(android_apps_card(cx, wizard).boxed());
         platform_cards.push(google_play_card(cx, wizard).boxed());
     }
-    let platforms = group("Pick your app platforms", platform_cards);
+    let platforms =
+        (!platform_cards.is_empty()).then(|| group("Pick your app platforms", platform_cards));
     let content = vstack((
         browsers,
         tools,
         platforms,
-        muted(BACKGROUND_SETUP).text_center().self_center(),
+        muted(if arm {
+            "CrownOS sets up your apps when you first connect to the internet."
+        } else {
+            BACKGROUND_SETUP
+        })
+        .text_center()
+        .self_center(),
     ))
     .gap(GROUP_GAP)
     .items_center()
     .w_full();
 
-    let (title, subtitle) = if setup_shipped {
+    let (title, subtitle) = if arm && setup_shipped {
+        ("Your browser", "Choose a browser for this ARM computer.")
+    } else if setup_shipped {
         (
             "Your browser and coding agents",
             "Choose a browser and tools, and we set them up for you.",
@@ -106,7 +125,7 @@ fn card(row: impl View + Styled) -> impl View {
 fn browser_card(cx: &mut Cx, wizard: Signal<Wizard>, browser: Browser) -> impl View + use<> {
     let chosen = cx.memo(move |runtime| wizard.with(runtime, |wizard| wizard.browser == browser));
     card(option_row(
-        OptionLine::new(system::Browser::from(browser).name(), summary(browser)),
+        OptionLine::new(setup::browser(browser).name(), summary(browser)),
         RowSize::Compact,
         app_icon(browser_icon(browser)),
         Mark::Radio,
@@ -232,7 +251,7 @@ fn developer_tool_card(
 ) -> impl View + use<> {
     let chosen = cx.memo(move |runtime| {
         wizard.with(runtime, |wizard| {
-            system::DeveloperTools::from(wizard.developer_tools).is_enabled(tool)
+            setup::tools(wizard.developer_tools).is_enabled(tool)
         })
     });
     card(option_row(
@@ -243,9 +262,9 @@ fn developer_tool_card(
         chosen,
         move |cx| {
             wizard.update(cx, |wizard| {
-                let mut tools = system::DeveloperTools::from(wizard.developer_tools);
+                let mut tools = setup::tools(wizard.developer_tools);
                 tools.set(tool, !tools.is_enabled(tool));
-                wizard.set_developer_tools(tools.into());
+                wizard.set_developer_tools(setup::choices(tools));
             });
         },
     ))

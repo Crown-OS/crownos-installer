@@ -1,4 +1,4 @@
-//! Windows flow only: what the payload decided, before doing any of it.
+//! Migration: what the payload decided, before doing any of it.
 
 use crownui::kit::{ButtonVariant, Segment, icons, segmented_bar};
 use crownui::prelude::{Color, Cx, Signal, Styled, View, WHITE, hstack, vstack};
@@ -23,15 +23,10 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
     };
     PageParts::new(
         "CrownOS is ready to install",
-        "Windows already set aside room for it.",
+        "The Migration Assistant set aside this space.",
     )
     .content(vstack((allocation(&plan), facts(&plan))).gap(BLOCK_GAP))
-    .leading(wizard_pill(
-        wizard,
-        "Edit partitions",
-        ButtonVariant::Secondary,
-        Wizard::open_editor,
-    ))
+    .leading(crate::ui::layout::edit_partitions_pill(wizard))
     .actions(wizard_pill(
         wizard,
         "Continue",
@@ -40,7 +35,7 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
     ))
 }
 
-/// The disk as one bar: what Windows keeps, what CrownOS takes, what is left.
+/// The disk as one bar: what the existing system keeps, what CrownOS takes, what is left.
 fn allocation(plan: &Plan) -> impl View + use<> {
     let crownos = plan.crownos_bytes();
     let kept = plan.windows_bytes;
@@ -100,9 +95,13 @@ fn facts(plan: &Plan) -> impl View + use<> {
         ),
         summary_tile(
             icons::SHIELD_CHECK,
-            "Shared EFI partition",
+            if plan.boot_partition.is_some() {
+                "New EFI partition"
+            } else {
+                "Shared EFI partition"
+            },
             plan.esp.path.clone(),
         ),
-        summary_tile(icons::LAPTOP, "Windows", untouched),
+        summary_tile(icons::LAPTOP, "Existing system", untouched),
     ))
 }

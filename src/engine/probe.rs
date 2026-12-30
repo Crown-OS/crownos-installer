@@ -32,6 +32,7 @@
 //! the medium we booted from — all lives in [`plan`](super::plan), where it can
 //! be tested without a disk.
 
+use crate::engine::ai_level::LevelApps;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::process::Command;
@@ -87,6 +88,8 @@ const PCI_DEVICES: &str = "/sys/bus/pci/devices";
 /// parts most likely to be wrong, and neither of them should need a spare disk
 /// to exercise.
 pub trait System {
+    fn hardware(&self) -> Result<super::media::Hardware>;
+
     /// Run `program` with `args` and return its standard output.
     ///
     /// A non-zero exit is an error, and the error carries stderr: an installer
@@ -116,6 +119,18 @@ pub trait System {
 pub struct RealSystem;
 
 impl System for RealSystem {
+    fn hardware(&self) -> Result<super::media::Hardware> {
+        let architecture = self.run("uname", &["-m"])?.trim().to_owned();
+        anyhow::ensure!(
+            architecture == std::env::consts::ARCH,
+            "Run the native CrownOS installer for this processor."
+        );
+        Ok(super::media::Hardware {
+            architecture,
+            models: install_platform::native_models().unwrap_or_default(),
+        })
+    }
+
     fn run(&self, program: &str, args: &[&str]) -> Result<String> {
         let output = Command::new(program)
             .args(args)
@@ -166,8 +181,10 @@ impl System for RealSystem {
 // --- MARK: Snapshot ---
 
 /// The detected hardware, mount table and files that the live image ships.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemSnapshot {
+    pub image: super::media::Image,
+    pub kernel_arguments: String,
     /// Every whole disk found, with its partition table read.
     pub disks: Vec<Disk>,
     /// The mount table, as `findmnt` reports it.
@@ -203,6 +220,15 @@ pub struct SystemSnapshot {
 }
 
 impl SystemSnapshot {
+    pub fn kernel_cmdline(&self, root_partuuid: &str) -> String {
+        let mut cmdline = format!("root=PARTUUID={root_partuuid} rw");
+        if !self.kernel_arguments.is_empty() {
+            cmdline.push(' ');
+            cmdline.push_str(&self.kernel_arguments);
+        }
+        cmdline
+    }
+
     /// Whether the machine has an NVIDIA GPU of the Turing generation or
     /// later, which the CUDA apps need.
     pub fn has_nvidia_gpu(&self) -> bool {
@@ -227,12 +253,13 @@ impl SystemSnapshot {
     /// [`Target`](crate::oobe::Target).
     pub fn find_partition(&self, partuuid: &str) -> Option<(&Disk, &Partition)> {
         let wanted = partuuid.trim().to_ascii_lowercase();
-        self.disks.iter().find_map(|disk| {
-            disk.partitions
-                .iter()
-                .find(|part| part.partuuid.as_deref() == Some(wanted.as_str()))
-                .map(|part| (disk, part))
-        })
+        let mut matches = self
+            .disks
+            .iter()
+            .flat_map(|disk| disk.partitions.iter().map(move |part| (disk, part)))
+            .filter(|(_, part)| part.partuuid.as_deref() == Some(wanted.as_str()));
+        let found = matches.next()?;
+        matches.next().is_none().then_some(found)
     }
 
     /// Every mount currently backed by `partition`.
@@ -248,23 +275,11 @@ impl SystemSnapshot {
             .collect()
     }
 
-    /// Whether the live environment can survive the staging medium going away.
-    ///
-    /// Two forms of evidence, either of which is enough:
-    ///
-    /// * archiso's `copytoram` hook has a mount at [`COPYTORAM`], which is where
-    ///   it puts the squashfs once it has read it into RAM; or
-    /// * nothing at all is mounted from the staging partition, which is what
-    ///   that same hook leaves behind after it unmounts [`BOOTMNT`].
-    ///
-    /// Note what is *not* consulted: `copytoram=y` on the kernel command line.
-    /// That parameter is a request made before the fact, and a request that
-    /// silently failed — a medium too slow, a machine short on RAM — looks
-    /// identical to one that succeeded. The mount table is the outcome, so the
-    /// mount table is what we read.
-    pub fn payload_is_in_ram(&self, staging: &Partition) -> bool {
-        self.mounts.iter().any(|mount| mount.target == COPYTORAM)
-            || self.mounts_backed_by(staging).is_empty()
+    /// For a destructive reclaim, require evidence that the squashfs was copied.
+    pub fn payload_is_in_ram(&self) -> bool {
+        self.mounts
+            .iter()
+            .any(|mount| mount.target == COPYTORAM && mount.fstype == "tmpfs")
     }
 }
 
@@ -488,7 +503,10 @@ pub fn probe(system: &dyn System) -> Result<SystemSnapshot> {
 
     let published_manifest = system.read_file(MANIFEST_LIVE_PATH).ok();
 
+    let image = super::media::Image::detect(system, published_manifest.as_deref())?;
     Ok(SystemSnapshot {
+        image,
+        kernel_arguments: image.kernel_arguments(system)?,
         disks,
         mounts,
         memory_bytes,
@@ -937,6 +955,22 @@ pub(crate) mod fixture {
     }
 
     impl System for FakeSystem {
+        fn hardware(&self) -> Result<crate::engine::media::Hardware> {
+            Ok(crate::engine::media::Hardware {
+                architecture: self
+                    .files
+                    .get("fixture-architecture")
+                    .cloned()
+                    .unwrap_or_else(|| "x86_64".to_owned()),
+                models: self
+                    .files
+                    .get("fixture-models")
+                    .into_iter()
+                    .flat_map(|lines| lines.lines().map(str::to_owned))
+                    .collect(),
+            })
+        }
+
         fn run(&self, program: &str, args: &[&str]) -> Result<String> {
             let line = if args.is_empty() {
                 program.to_owned()
@@ -1304,10 +1338,10 @@ mod tests {
                 .clone()
         };
 
-        assert!(!on_medium.payload_is_in_ram(&staging(&on_medium)));
+        assert!(!on_medium.payload_is_in_ram());
         assert_eq!(on_medium.mounts_backed_by(&staging(&on_medium)).len(), 1);
 
-        assert!(in_ram.payload_is_in_ram(&staging(&in_ram)));
+        assert!(in_ram.payload_is_in_ram());
         assert!(in_ram.mounts_backed_by(&staging(&in_ram)).is_empty());
     }
 

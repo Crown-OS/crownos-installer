@@ -11,6 +11,7 @@
 //!   for them.
 
 pub use crate::oobe::AiLevel;
+#[cfg(test)]
 use crate::oobe::{AiFeatures, Install};
 
 /// The group whose members can read `/dev/input`.
@@ -97,63 +98,22 @@ const SECRETS: AiApp = AiApp {
     needs_nvidia_gpu: false,
 };
 
-impl AiLevel {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Minimal, Self::Advanced];
+pub trait LevelApps {
+    fn includes(self, feature: AiFeature) -> bool;
+    fn apps(self) -> impl Iterator<Item = &'static AiApp>;
+}
 
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Minimal => "Minimal",
-            Self::Advanced => "Advanced",
-        }
-    }
-
-    pub const fn summary(self) -> &'static str {
-        match self {
-            Self::Off => "No downloads. Nothing reads your screen.",
-            Self::Minimal => "Voice tools that run when you ask.",
-            Self::Advanced => "Help that knows what you are working on.",
-        }
-    }
-
-    pub fn includes(self, feature: AiFeature) -> bool {
+impl LevelApps for AiLevel {
+    fn includes(self, feature: AiFeature) -> bool {
         self >= feature.minimum_level()
     }
 
     /// Every app of the features this level includes.
-    pub fn apps(self) -> impl Iterator<Item = &'static AiApp> {
+    fn apps(self) -> impl Iterator<Item = &'static AiApp> {
         AiFeature::ALL
             .into_iter()
             .filter(move |feature| self.includes(*feature))
             .flat_map(AiFeature::apps)
-    }
-
-    /// Whether the install sets up AI acceleration at all.
-    pub const fn features(self) -> AiFeatures {
-        match self {
-            Self::Off => AiFeatures::Disabled,
-            Self::Minimal | Self::Advanced => AiFeatures::Enabled,
-        }
-    }
-}
-
-/// A payload answers only "AI or not". "AI" means the minimal level, because
-/// nobody chose the features that read the screen.
-impl From<AiFeatures> for AiLevel {
-    fn from(features: AiFeatures) -> Self {
-        match features {
-            AiFeatures::Disabled => Self::Off,
-            AiFeatures::Enabled => Self::Minimal,
-        }
-    }
-}
-
-/// The level a payload chose, or the one its older yes or no answer means.
-impl From<&Install> for AiLevel {
-    fn from(install: &Install) -> Self {
-        install
-            .ai_level
-            .unwrap_or_else(|| install.ai_features.into())
     }
 }
 
@@ -304,7 +264,7 @@ mod tests {
     #[test]
     fn a_payload_without_a_level_follows_its_ai_features_and_a_level_wins() {
         let json = r#"{"auto_install":false,"allocated_bytes":1,"swap":{"kind":"none"},
-                       "keep_windows":true,"ai_features":"enabled"}"#;
+                       "keep_host":true,"ai_features":"enabled"}"#;
         let mut install: Install = serde_json::from_str(json).expect("an old payload parses");
         assert_eq!(AiLevel::from(&install), AiLevel::Minimal);
         install.ai_level = Some(AiLevel::Advanced);

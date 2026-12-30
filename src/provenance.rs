@@ -1,49 +1,5 @@
-//! Where this installer's instructions came from — and therefore which of two
-//! installers it is.
-//!
-//! There are exactly two ways a user arrives at this program, and they want
-//! almost nothing in common:
-//!
-//! * **From `windows-migration-assistant`.** Windows shrank a volume, staged an
-//!   archiso payload, wrote `oobe.json` next to it and arranged a one-shot boot
-//!   into it. Every decision has already been made and written down; this
-//!   program's job is to check the disk still matches that description, ask for
-//!   a password, and carry it out.
-//! * **From a flashed image.** The user wrote the ISO to a stick and booted it.
-//!   There is no `oobe.json`, because nothing wrote one. Every decision the
-//!   payload would have carried has to be asked here instead.
-//!
-//! # The rule
-//!
-//! **If the configuration file is there, this came from the Windows installer.
-//! If it is not, it is a flashed image.** That is the whole test, and it is a
-//! test of the file rather than of the kernel command line on purpose — the file
-//! is the thing that carries the decisions, and a boot with a marker but no file
-//! has no decisions to act on however it got here.
-//!
-//! # What still blocks, and why it is only two cases
-//!
-//! Missing configuration is not an error any more; it is the other mode. Two
-//! things are still errors, and both are the same shape: **we found a
-//! configuration and cannot trust it.**
-//!
-//! * [`Blocked::Malformed`] — the file is there and does not parse. Falling back
-//!   to the ISO flow here would be the worst of the three outcomes: the user
-//!   asked for a specific dual-boot layout, something wrote a file describing
-//!   it, and we would be quietly offering to partition the disk from scratch
-//!   instead. A corrupted description of a disk is not the absence of a
-//!   description.
-//! * [`Blocked::Mismatch`] — the file and the kernel command line name different
-//!   staging partitions, so they came from two different runs of the Windows
-//!   installer. Two disagreeing accounts of which partition is the installer
-//!   medium is precisely the situation in which guessing deletes the wrong one.
-//!
-//! Everything else — no marker, no `oobe_file=`, a marker whose file has gone —
-//! resolves to [`Provenance::Iso`] with a note saying so. The note matters: a
-//! *staged* boot whose payload could not be found is a real bug on the Windows
-//! side, and it used to be a dead end with a good error message. Now it is a
-//! working installer that still says what happened, which is strictly better
-//! than either a dead end or silence.
+//! A removable image can start a new installation. A staged boot must use the
+//! handoff for the same partition. Stop if it is missing or no longer matches.
 
 use crate::cmdline::CmdlineArgs;
 use crate::oobe::Oobe;
@@ -53,7 +9,7 @@ use crate::payload::{self, LoadError, Medium};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Provenance {
     /// A configuration file was found. It says what to install and where.
-    WindowsInstaller {
+    Migration {
         oobe: Box<Oobe>,
         /// Where it was read from, for the log and the summary.
         source: String,
@@ -67,7 +23,7 @@ impl Provenance {
     /// The payload, if there is one.
     pub fn oobe(&self) -> Option<&Oobe> {
         match self {
-            Self::WindowsInstaller { oobe, .. } => Some(oobe),
+            Self::Migration { oobe, .. } => Some(oobe),
             Self::Iso => None,
         }
     }
@@ -79,7 +35,7 @@ impl Provenance {
     /// What to call this mode in the interface.
     pub fn name(&self) -> &'static str {
         match self {
-            Self::WindowsInstaller { .. } => "Continuing from Windows",
+            Self::Migration { .. } => "Continuing from the Migration Assistant",
             Self::Iso => "Installing from a CrownOS image",
         }
     }
@@ -95,12 +51,9 @@ pub struct Detected {
     pub notes: Vec<String>,
 }
 
-/// We found instructions and will not act on them.
-///
-/// Only ever raised when a configuration file *was* located; see the module
-/// docs for why absence is never in here.
 #[derive(Clone, Debug)]
 pub enum Blocked {
+    Missing { detail: String, notes: Vec<String> },
     Malformed { detail: String },
     Mismatch { detail: String, notes: Vec<String> },
 }
@@ -108,6 +61,7 @@ pub enum Blocked {
 impl Blocked {
     pub fn title(&self) -> &'static str {
         match self {
+            Self::Missing { .. } => "The handoff file is missing",
             Self::Malformed { .. } => "The handoff file could not be read",
             Self::Mismatch { .. } => "The handoff file does not match this boot",
         }
@@ -115,13 +69,8 @@ impl Blocked {
 
     pub fn detail(&self) -> String {
         match self {
-            Self::Malformed { detail } => format!(
-                "{detail}\n\nThis boot carries a CrownOS handoff file, so it was \
-                 arranged by the Windows installer — and the file describing what to \
-                 do to the disk is not readable. The installer will not fall back to \
-                 partitioning this disk from scratch, because a damaged description \
-                 of a disk is not the same thing as no description at all. Run the \
-                 Windows installer again."
+            Self::Missing { detail, .. } | Self::Malformed { detail } => format!(
+                "{detail}\n\nRun the Migration Assistant again. CrownOS will not fall back to a new installation on this disk."
             ),
             Self::Mismatch { detail, .. } => detail.clone(),
         }
@@ -130,7 +79,7 @@ impl Blocked {
     pub fn notes(&self) -> Vec<String> {
         match self {
             Self::Malformed { .. } => Vec::new(),
-            Self::Mismatch { notes, .. } => notes.clone(),
+            Self::Missing { notes, .. } | Self::Mismatch { notes, .. } => notes.clone(),
         }
     }
 }
@@ -153,12 +102,11 @@ pub fn detect(args: &CmdlineArgs, medium: &dyn Medium) -> Result<Detected, Block
                 });
             }
             notes.push(format!(
-                "Handoff file read from {}. This install was set up by the CrownOS \
-                 Windows installer.",
+                "Migration Assistant handoff read from {}.",
                 located.source
             ));
             Ok(Detected {
-                provenance: Provenance::WindowsInstaller {
+                provenance: Provenance::Migration {
                     oobe: Box::new(located.oobe),
                     source: located.source.to_string(),
                 },
@@ -179,31 +127,14 @@ pub fn detect(args: &CmdlineArgs, medium: &dyn Medium) -> Result<Detected, Block
             notes: Vec::new(),
         }),
 
-        // No file. This is a flashed image — including the case where the
-        // command line insists otherwise, which is a bug worth naming but not
-        // one worth refusing to install over.
-        Err(absent) => {
-            let mut notes = attempts_of(&absent);
-            notes.push(match &absent {
-                LoadError::NotAStagedBoot => {
-                    "No CrownOS handoff file, and nothing on the kernel command line \
-                     claiming there should be one. This is a CrownOS image booted \
-                     directly, so the installer will ask for everything itself."
-                        .to_owned()
-                }
-                _ => "This boot claims to have been arranged by the CrownOS Windows \
-                      installer, and its handoff file could not be found. The installer \
-                      is continuing as though this were a plain CrownOS image, which \
-                      means nothing about the disk is assumed — but the Windows side \
-                      of this install did not finish properly, and the space it set \
-                      aside may not be where you expect."
-                    .to_owned(),
-            });
-            Ok(Detected {
-                provenance: Provenance::Iso,
-                notes,
-            })
-        }
+        Err(LoadError::NotAStagedBoot) => Ok(Detected {
+            provenance: Provenance::Iso,
+            notes: vec!["This CrownOS image was booted directly.".to_owned()],
+        }),
+        Err(error) => Err(Blocked::Missing {
+            detail: error.to_string(),
+            notes: attempts_of(&error),
+        }),
     }
 }
 
@@ -244,37 +175,34 @@ mod tests {
         );
     }
 
-    /// A payload that is there and parses: the Windows path, unchanged.
     #[test]
-    fn a_payload_that_parses_is_the_windows_installer() {
+    fn a_payload_that_parses_continues_the_migration() {
         let args = cmdline::parse(cmdline::tests::STAGED);
         let medium = FakeMedium::new().readable_now(CMDLINE_PATH, &payload_json());
         let detected = detect(&args, &medium).expect("a staged boot");
         match &detected.provenance {
-            Provenance::WindowsInstaller { oobe, source } => {
+            Provenance::Migration { oobe, source } => {
                 assert_eq!(oobe.schema_version, crate::oobe::SCHEMA_VERSION);
                 assert!(source.contains("oobe.json"));
             }
-            other => panic!("expected the Windows path, got {other:?}"),
+            other => panic!("expected migration, got {other:?}"),
         }
     }
 
-    /// The case the module exists to get right: a staged boot whose payload has
-    /// gone is an ISO install *with a note*, not a dead end. It used to be the
-    /// latter.
     #[test]
-    fn a_staged_boot_whose_payload_vanished_still_installs() {
-        let args = cmdline::parse("crownos.stage=1 copytoram=y quiet");
-        let detected = detect(&args, &FakeMedium::new()).expect("still installable");
-        assert_eq!(detected.provenance, Provenance::Iso);
-        assert!(
-            detected
-                .notes
-                .iter()
-                .any(|note| note.contains("did not finish properly")),
-            "the user has to be told the Windows side failed: {:?}",
-            detected.notes
-        );
+    fn incomplete_staging_never_opens_the_disk_editor() {
+        for cmdline in [
+            "crownos.stage=1 copytoram=y quiet",
+            "crownos.stage=broken",
+            "crownos.oobe=EFI/ArchStage/oobe.json",
+            cmdline::tests::STAGED,
+        ] {
+            let args = cmdline::parse(cmdline);
+            assert!(matches!(
+                detect(&args, &FakeMedium::new()),
+                Err(Blocked::Missing { .. })
+            ));
+        }
     }
 
     /// And the case it must *not* get wrong: a file that is there and is

@@ -75,7 +75,7 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
         wizard.context().is_some_and(|context| context.auto_install)
     });
     let subtitle = if auto {
-        "Only the password is asked here; the rest came from Windows."
+        "The Migration Assistant supplied the account details. Enter your password."
     } else {
         "Create the account you will sign in with."
     };

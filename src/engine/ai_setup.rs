@@ -6,6 +6,7 @@
 //! installs the ones that the install could not download, and enables their
 //! user units when they arrive.
 
+use crate::engine::ai_level::LevelApps;
 use crownos_setup_tasks::tasks::online_packages::ONLINE_USER_UNITS_PATH;
 
 use super::ai::{AI_CONFIG_PATH, AiPlan};

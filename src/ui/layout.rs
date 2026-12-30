@@ -6,7 +6,7 @@ use crownui::ext::Kind;
 use crownui::kit::ButtonVariant;
 use crownui::prelude::{
     AnyView, Element, IntoProp, Listeners, Memo, Role, Semantic, Signal, Styled, View, ViewSeq,
-    bind, hstack, scroll_view, text, vstack,
+    bind, hstack, keyed, scroll_view, text, vstack,
 };
 
 use super::components::{Knob, PILL_HEIGHT, PillStyle, glyph, pill, styled_pill};
@@ -264,6 +264,25 @@ pub fn wizard_pill(
     change: impl Fn(&mut Wizard) + 'static,
 ) -> Element<impl Kind> {
     pill(label, variant).on_click(move |cx, _| wizard.update(cx, &change))
+}
+
+pub fn edit_partitions_pill(wizard: Signal<Wizard>) -> impl View {
+    keyed(
+        move |runtime| wizard.with(runtime, Wizard::can_edit_partitions),
+        move |_, allowed| {
+            if allowed {
+                wizard_pill(
+                    wizard,
+                    "Edit partitions",
+                    ButtonVariant::Secondary,
+                    Wizard::open_editor,
+                )
+                .boxed()
+            } else {
+                nothing()
+            }
+        },
+    )
 }
 
 /// "Go back", when the flow has a step behind this one.
