@@ -66,6 +66,14 @@ pub fn run(context: &ui::Context, config: &Config, mode: Mode) -> Result<()> {
 }
 
 fn plan_for(context: &ui::Context, config: &Config) -> Result<Plan> {
+    anyhow::ensure!(
+        context.provenance.is_iso(),
+        "A migration must be confirmed in the live installer."
+    );
+    anyhow::ensure!(
+        context.snapshot.image.platform != install_platform::Platform::MacIntel,
+        "Confirm the installation on this Intel Mac in the live installer."
+    );
     let target = ui::Target::best_for(&context.snapshot);
     let (Some(disk), Some(region_start_sector)) = (target.disk, target.region_start_sector) else {
         return Err(anyhow!("no GPT disk has free space"));

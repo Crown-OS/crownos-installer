@@ -8,10 +8,13 @@ use crate::ui::components::{Tone, note};
 use crate::ui::layout::{PageParts, restart_pill};
 
 pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
-    let (dry_run, dual_boot) = wizard.with_untracked(cx, |wizard| {
+    let (dry_run, dual_boot, intel_mac) = wizard.with_untracked(cx, |wizard| {
         (
             wizard.progress.was_dry_run,
             wizard.plan().is_some_and(|plan| plan.windows.is_some()),
+            wizard.context().is_some_and(|context| {
+                context.snapshot.image.platform == install_platform::Platform::MacIntel
+            }),
         )
     });
 
@@ -26,9 +29,10 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
         (
             "You’re all set",
             "CrownOS is installed. Restart to start using it.",
-            if dual_boot {
-                "CrownOS is the default in the boot menu. Hold Space while the computer \
-                 starts to choose Windows or recovery instead."
+            if intel_mac {
+                "Remove the installation media. Hold Option during startup and choose EFI Boot for CrownOS."
+            } else if dual_boot {
+                "To start your existing system, select it in the firmware boot menu."
             } else {
                 "Remove the installation media before restarting, or the firmware may boot it \
                  again."

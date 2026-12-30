@@ -29,6 +29,9 @@ name = "crownos-installer"
 path = "src/main.rs"
 
 [dependencies]
+toml_edit.workspace = true
+install-platform = { path = "../crownos-install-common/crates/install-platform" }
+install-handoff = { path = "../crownos-install-common/crates/install-handoff" }
 anyhow = { workspace = true }
 # The setup choices file the installed system reads, `/etc/crownos/setup.ron`.
 crownos-config = { workspace = true }
@@ -51,7 +54,7 @@ crownui = { path = "../crownui/crownui", default-features = false, features = [
 nmrs = "3.5"
 png = "0.18"
 serde = { workspace = true }
-# `oobe.json` is JSON rather than RON. See `src/oobe.rs` for why.
+# `oobe.json` is JSON rather than RON. Recovery tools also read this file.
 serde_json = { workspace = true }
 # CrownUI runs `cx.spawn` futures on tokio; the workers need its channels,
 # timers, `select!` and the blocking pool the install runs on.
@@ -71,7 +74,6 @@ crowntest = { path = "../crownui/crowntest" }
 capture = { path = "../crownui/capture" }
 # Offscreen Impeller renders of every page, for looking at (an ignored test).
 impeller = { path = "../crownui/impeller", features = ["static"] }
-taffy-layout = { path = "../crownui/taffy-layout" }
 
 [profile.dev]
 # See https://doc.rust-lang.org/cargo/reference/profiles.html#split-debuginfo

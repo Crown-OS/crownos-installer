@@ -1,5 +1,6 @@
 //! Either flow: how much AI the new system gets, and where its models run.
 
+use crate::engine::ai_level::LevelApps;
 use crownui::prelude::{
     AnyView, Color, Cx, Memo, Signal, Styled, View, bind, hstack, rgb, rgba, text, vstack,
 };

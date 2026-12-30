@@ -99,7 +99,18 @@ impl Medium for RealMedium<'_> {
         // under, for the same reason.
         let device = format!("/dev/disk/by-partuuid/{partuuid}");
         self.0
-            .run("mount", &["-o", "ro", "--", &device, &at])
+            .run(
+                "mount",
+                &[
+                    "-t",
+                    "vfat",
+                    "-o",
+                    "ro,nosuid,nodev,noexec",
+                    "--",
+                    &device,
+                    &at,
+                ],
+            )
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
     }
@@ -160,12 +171,7 @@ pub enum LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotAStagedBoot => write!(
-                f,
-                "This live environment was not started by the CrownOS Windows \
-                 installer, so there is no handoff file to act on. Run the Windows \
-                 installer first."
-            ),
+            Self::NotAStagedBoot => write!(f, "This boot has no Migration Assistant handoff."),
             Self::NoRouteToPayload { attempts } => write!(
                 f,
                 "The boot entry does not say where the handoff file is. Tried:\n{}",
@@ -184,7 +190,7 @@ impl fmt::Display for LoadError {
                 f,
                 "The boot entry says the installer files are on partition {cmdline} \
                  and the handoff file says {payload}. Those came from two different \
-                 runs of the Windows installer, so neither can be trusted and \
+                 runs of the Migration Assistant, so neither can be trusted and \
                  nothing has been changed."
             ),
         }
@@ -208,6 +214,20 @@ pub fn locate(args: &CmdlineArgs, medium: &dyn Medium) -> Result<Located, LoadEr
     }
 
     let mut attempts = Vec::new();
+
+    if args.stage != Some(1)
+        || args
+            .stage_partuuid
+            .as_deref()
+            .is_some_and(|id| !crate::oobe::valid_partuuid(id))
+        || args
+            .oobe_relative
+            .as_deref()
+            .is_some_and(|path| path != "EFI/ArchStage/oobe.json")
+    {
+        attempts.push("Invalid staging marker, partition ID or handoff path.".to_owned());
+        return Err(LoadError::NoRouteToPayload { attempts });
+    }
 
     // Strategy 1: the path on the command line.
     if let Some(path) = &args.oobe_file {
@@ -419,10 +439,13 @@ pub(crate) mod tests {
         // golden test in `oobe` and not this one as well.
         let oobe = Oobe {
             schema_version: crate::oobe::SCHEMA_VERSION,
+            platform: "x86_64".to_owned(),
+            host_os: "windows".to_owned(),
+            release_version: "0.1.12".to_owned(),
             generated_by: "windows-migration-assistant 0.1.0".to_owned(),
             generated_at_unix: 1_756_000_000,
             install: crate::oobe::Install {
-                auto_install: true,
+                auto_install: false,
                 allocated_bytes: 128 * 1024 * 1024 * 1024,
                 swap: crate::oobe::SwapPlan::None,
                 keep_windows: true,
@@ -441,7 +464,7 @@ pub(crate) mod tests {
                 disk_guid: None,
                 windows_disk_number: 0,
                 expected_free_start_bytes: 0,
-                expected_free_bytes: 0,
+                expected_free_bytes: 128 * 1024 * 1024 * 1024,
                 logical_sector_size: 512,
             },
             staging: crate::oobe::Staging {

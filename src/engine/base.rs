@@ -6,11 +6,14 @@
 //! Every function returns commands and runs nothing, so the plan stays a value
 //! and a dry run stays a faithful rehearsal.
 
+use install_platform::Architecture;
+
 use super::exec::Cmd;
 use super::repos;
 
 /// Where CrownOS packages are published.
 pub const REPO_URL: &str = "https://repo.crownos.org";
+const PLATFORM_REPO_URL: &str = "https://download.crownos.org/repo";
 
 /// The repository signing key, as the live image ships it.
 pub const REPO_KEY_LIVE_PATH: &str = "/usr/share/crownos/crownos-archive-keyring.asc";
@@ -33,7 +36,6 @@ pub const INSTALL_BASE_LIVE_PATH: &str = "/usr/share/crownos/install-base.packag
 pub const REQUIRED_CROWNOS: &[&str] = &[
     "snapper",
     "snap-pac",
-    "refind",
     "crownos-base",
     "crownos-release",
     "crownos-keyring",
@@ -100,9 +102,20 @@ const PACMAN_GNUPG_DIR: &str = "/etc/pacman.d/gnupg";
 /// `published`, except the `online` ones that the image does not carry. The
 /// steps' own packages must be in crownos-iso's `packages/system.list` or
 /// `packages/mirror.list`, or the live image cannot install offline.
-pub fn packages(install_base: &[String], published: &[String], online: &[String]) -> Vec<String> {
-    let mut packages: Vec<String> = [KERNEL, BTRFS_PACKAGE]
+pub fn packages(
+    architecture: Architecture,
+    install_base: &[String],
+    published: &[String],
+    online: &[String],
+) -> Vec<String> {
+    let boot: &[&str] = if architecture == Architecture::Aarch64 {
+        &["systemd"]
+    } else {
+        &[KERNEL, "refind"]
+    };
+    let mut packages: Vec<String> = [BTRFS_PACKAGE]
         .iter()
+        .chain(boot)
         .chain(REQUIRED_CROWNOS)
         .map(|name| (*name).to_owned())
         .chain(install_base.iter().cloned())
@@ -161,10 +174,15 @@ pub fn compressed_memory(root: &str, percent: u8) -> Vec<Cmd> {
 }
 
 /// Configure the Arch repositories for the installed system.
-pub fn configure_repositories(root: &str) -> Cmd {
+pub fn configure_repositories(root: &str, architecture: Architecture) -> Cmd {
     Cmd::WriteFile {
         path: format!("{root}/etc/pacman.conf"),
-        contents: repos::PACMAN_CONF.to_owned(),
+        contents: if architecture == Architecture::Aarch64 {
+            repos::PACMAN_CONF_ARM
+        } else {
+            repos::PACMAN_CONF
+        }
+        .to_owned(),
     }
 }
 
@@ -174,6 +192,11 @@ pub fn configure_repositories(root: &str) -> Cmd {
 /// `pacman -Syu` therefore never skips a release; crownos-updated moves the
 /// pin one release at a time.
 pub fn add_crownos_repository(root: &str, channel: &str) -> Vec<Cmd> {
+    let repository = if channel.contains('/') {
+        PLATFORM_REPO_URL
+    } else {
+        REPO_URL
+    };
     vec![
         Cmd::run(
             "install",
@@ -191,7 +214,7 @@ pub fn add_crownos_repository(root: &str, channel: &str) -> Vec<Cmd> {
                 "\\n%s\\n%s\\n%s\\n".to_owned(),
                 "[crownos]".to_owned(),
                 "SigLevel = Required DatabaseOptional".to_owned(),
-                format!("Server = {REPO_URL}/{channel}/$arch"),
+                format!("Server = {repository}/{channel}/$arch"),
             ],
             path: format!("{root}/etc/pacman.conf"),
             filter: None,
@@ -245,7 +268,7 @@ mod tests {
     #[test]
     fn every_install_gets_the_recovery_stack_and_the_published_packages() {
         let published = ["crownbar".to_owned(), "crownbar".to_owned()];
-        let packages = packages(&["base".to_owned()], &published, &[]);
+        let packages = packages(Architecture::X86_64, &["base".to_owned()], &published, &[]);
         for expected in REQUIRED_CROWNOS.iter().chain(&[BTRFS_PACKAGE, KERNEL]) {
             assert!(packages.iter().any(|p| p == expected), "{expected} missing");
         }
@@ -258,7 +281,12 @@ mod tests {
     #[test]
     fn online_packages_are_not_pacstrapped() {
         let published = ["crownbar".to_owned(), "crownos-voice".to_owned()];
-        let packages = packages(&[], &published, &["crownos-voice".to_owned()]);
+        let packages = packages(
+            Architecture::X86_64,
+            &[],
+            &published,
+            &["crownos-voice".to_owned()],
+        );
         assert!(packages.iter().any(|p| p == "crownbar"));
         assert!(!packages.iter().any(|p| p == "crownos-voice"));
     }
@@ -318,7 +346,9 @@ mod tests {
 
     #[test]
     fn the_installed_system_updates_from_arch() {
-        let Cmd::WriteFile { path, contents } = configure_repositories("/mnt") else {
+        let Cmd::WriteFile { path, contents } =
+            configure_repositories("/mnt", Architecture::X86_64)
+        else {
             panic!("pacman.conf is a file");
         };
         assert_eq!(path, "/mnt/etc/pacman.conf");

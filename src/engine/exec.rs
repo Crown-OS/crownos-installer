@@ -40,6 +40,7 @@ use anyhow::{Context as _, Result};
 use crate::util::{fstab, preset};
 
 use super::android;
+use super::arm_boot;
 use super::base;
 use super::boot;
 use super::btrfs;
@@ -402,6 +403,16 @@ pub fn execute(
         ));
     }
 
+    if !mode.is_dry_run()
+        && let Err(error) = recheck(plan, system)
+    {
+        report(Event::Failed {
+            index: 0,
+            message: format!("{error:#}"),
+        });
+        return Err(error);
+    }
+
     for (index, step) in plan.steps.iter().enumerate() {
         report(Event::StepStarted {
             index,
@@ -444,6 +455,55 @@ pub fn execute(
     report(Event::Finished {
         dry_run: mode.is_dry_run(),
     });
+    Ok(())
+}
+
+fn recheck(plan: &Plan, system: &dyn System) -> Result<()> {
+    anyhow::ensure!(
+        system.exists("/sys/firmware/efi/efivars"),
+        "Restart the installer in UEFI mode."
+    );
+    let secure_boot = super::media::SECURE_BOOT_VARIABLE;
+    if system.exists(secure_boot) {
+        let variable = system
+            .read_file(secure_boot)
+            .context("Could not verify the Secure Boot state")?;
+        anyhow::ensure!(
+            variable.as_bytes().get(4) == Some(&0),
+            "This CrownOS boot loader does not support Secure Boot."
+        );
+    }
+    let latest =
+        super::probe::probe(system).context("Could not verify the disk before installation")?;
+    let approved = plan.approved.as_ref();
+    let mounts = |snapshot: &super::probe::SystemSnapshot| {
+        snapshot
+            .mounts
+            .iter()
+            .filter(|mount| {
+                mount.target == super::probe::COPYTORAM || mount.source.starts_with("/dev/")
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    anyhow::ensure!(
+        !latest.mounts.iter().any(|mount| {
+            std::path::Path::new(&mount.target).starts_with(super::plan::ROOT_MOUNT)
+        }),
+        "The target mount directory is already in use."
+    );
+    anyhow::ensure!(
+        latest.image == approved.image
+            && latest.kernel_arguments == approved.kernel_arguments
+            && latest.crownos_repo_key
+            && latest.published_version == approved.published_version
+            && latest.install_base_packages == approved.install_base_packages
+            && latest.published_packages == approved.published_packages
+            && latest.published_online == approved.published_online
+            && latest.disks == approved.disks
+            && mounts(&latest) == mounts(approved),
+        "The image, disks or mounts changed after you reviewed the plan. Restart the installer to confirm the new layout."
+    );
     Ok(())
 }
 
@@ -493,6 +553,8 @@ fn run_with_stdin(program: &str, args: &[String], input: &str) -> Result<String>
 /// Deliberately a free function of `(plan, secrets, step)` with no state of its
 /// own, so a test can ask "what would this step do?" without an executor.
 pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
+    let architecture = plan.approved.image.architecture();
+    let arm = plan.approved.image.is_arm();
     match step {
         // Expanded by the module that owns the operation, not here. `disks` has
         // both the safety rules and the command construction for a partition
@@ -501,12 +563,7 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
         // in exactly one place.
         Step::EditPartitionTable(op) => disks::commands_for_op(op),
 
-        Step::UnmountStagingMedium { target } => vec![
-            // Lazy, because something in the live environment may still hold a
-            // descriptor open. The partition is not written to until several
-            // steps later.
-            Cmd::run("umount", &["--lazy", "--recursive", target]),
-        ],
+        Step::UnmountStagingMedium { target } => vec![Cmd::run("umount", &["--", target])],
 
         Step::CreatePartition {
             disk,
@@ -574,9 +631,23 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
             Cmd::run("mount", &["-o", "fmask=0137,dmask=0027", device, at]),
         ],
 
-        Step::InstallBaseSystem { root, packages } => vec![base::bootstrap(root, packages)],
+        Step::InstallBaseSystem { root, packages } => {
+            // The ARM kernel hook also runs during the first pacstrap transaction.
+            let mut commands = Vec::new();
+            if arm {
+                commands.extend(arm_boot::root_configuration(
+                    root,
+                    &plan.root.partuuid,
+                    &plan.approved.kernel_cmdline(&plan.root.partuuid),
+                ));
+            }
+            commands.push(base::bootstrap(root, packages));
+            commands
+        }
 
-        Step::InstallOnlinePackages { root, packages } => online::commands(root, packages),
+        Step::InstallOnlinePackages { root, packages } => {
+            online::commands(root, packages, architecture)
+        }
 
         Step::ConfigureAi { root, setup } => setup.commands(root),
 
@@ -587,7 +658,7 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
         Step::ConfigureAndroid { root, google_play } => android::commands(root, *google_play),
 
         Step::ConfigureRepositories { root } => {
-            vec![base::configure_repositories(root)]
+            vec![base::configure_repositories(root, architecture)]
         }
 
         Step::AddCrownosRepository { root, channel } => base::add_crownos_repository(root, channel),
@@ -645,6 +716,12 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
 
         Step::InstallBootloader {
             root,
+            kernel_cmdline,
+            ..
+        } if arm => arm_boot::install_bootloader(root, kernel_cmdline),
+
+        Step::InstallBootloader {
+            root,
             esp_rel,
             root_partuuid,
             kernel_cmdline,
@@ -662,9 +739,19 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
             *esp_number,
         ),
 
+        Step::InstallKernel { root, .. } if arm => arm_boot::install_kernel(root),
         Step::InstallKernel { root, esp_rel, .. } => boot::install_kernel(root, esp_rel),
 
-        Step::PrepareRecovery { root, esp_rel, .. } => boot::prepare_recovery(root, esp_rel),
+        Step::PrepareRecovery { root, esp_rel, .. } => {
+            let mut commands = boot::prepare_recovery(root, esp_rel, architecture);
+            if arm {
+                commands.push(Cmd::best_effort(arm_boot::firmware_entry(
+                    &plan.disk,
+                    plan.esp.number,
+                )));
+            }
+            commands
+        }
 
         Step::CreateUser {
             root,
@@ -809,6 +896,9 @@ mod tests {
 
         let oobe = Oobe {
             schema_version: crate::oobe::SCHEMA_VERSION,
+            platform: "x86_64".to_owned(),
+            host_os: "windows".to_owned(),
+            release_version: "0.1.12".to_owned(),
             generated_by: "test".to_owned(),
             generated_at_unix: 0,
             install: Install {
@@ -1129,7 +1219,8 @@ mod tests {
         let mut trimmed = plan.clone();
         trimmed.steps.truncate(3);
 
-        let mut system = fixture::FakeSystem::new();
+        let mut system = fixture::machine(fixture::FINDMNT_JSON_IN_RAM)
+            .with_existing("/sys/firmware/efi/efivars");
         for step in &trimmed.steps {
             for command in commands_for(&trimmed, &secrets(), step) {
                 if let Cmd::Run { program, args } = &command {
@@ -1164,13 +1255,52 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_disk_mount_or_firmware_stops_before_any_write() {
+        let plan = a_plan();
+        let mut changed = fixture::STANDARD_TABLE.to_vec();
+        changed[2].size -= 2048;
+        for machine in [
+            fixture::machine(fixture::FINDMNT_JSON_IN_RAM),
+            fixture::machine(fixture::FINDMNT_JSON_ON_MEDIUM)
+                .with_existing("/sys/firmware/efi/efivars"),
+            fixture::machine(fixture::FINDMNT_JSON_IN_RAM)
+                .with_existing("/sys/firmware/efi/efivars")
+                .with_file(
+                    crate::engine::media::SECURE_BOOT_VARIABLE,
+                    "\x06\x00\x00\x00\x01",
+                ),
+            fixture::machine_with(
+                fixture::FINDMNT_JSON_IN_RAM,
+                &fixture::sfdisk_json("gpt", &changed),
+            )
+            .with_existing("/sys/firmware/efi/efivars"),
+        ] {
+            let mut events = Vec::new();
+            let result = execute(&plan, &secrets(), Mode::Commit, &machine, &mut |event| {
+                events.push(event)
+            });
+            assert!(result.is_err());
+            assert!(matches!(
+                events.as_slice(),
+                [Event::Failed { index: 0, .. }]
+            ));
+            assert!(
+                !machine
+                    .journal()
+                    .iter()
+                    .any(|line| line.contains("--append") || line.starts_with("write "))
+            );
+        }
+    }
+
+    #[test]
     fn a_failing_command_stops_the_install_and_reports_which_step() {
         let plan = a_plan();
         let mut trimmed = plan.clone();
         trimmed.steps.truncate(2);
 
-        // No fixtures at all, so the very first command fails.
-        let system = fixture::FakeSystem::new();
+        let system = fixture::machine(fixture::FINDMNT_JSON_IN_RAM)
+            .with_existing("/sys/firmware/efi/efivars");
         let mut failed_at = None;
         let result = execute(&trimmed, &secrets(), Mode::Commit, &system, &mut |event| {
             if let Event::Failed { index, .. } = event {
@@ -1282,6 +1412,9 @@ mod tests {
     fn payload_like(free_start: u64, free_bytes: u64) -> Oobe {
         Oobe {
             schema_version: crate::oobe::SCHEMA_VERSION,
+            platform: "x86_64".to_owned(),
+            host_os: "windows".to_owned(),
+            release_version: "0.1.12".to_owned(),
             generated_by: "test".to_owned(),
             generated_at_unix: 0,
             install: Install {

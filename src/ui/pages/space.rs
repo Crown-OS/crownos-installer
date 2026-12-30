@@ -1,7 +1,6 @@
 //! ISO flow only: which free space on the chosen disk CrownOS goes in, and the
 //! partitions it will be split into.
 
-use crownui::kit::ButtonVariant;
 use crownui::prelude::{Cx, Signal, Styled, View, keyed, vstack};
 
 use crate::engine::btrfs;
@@ -10,9 +9,7 @@ use crate::ui::Wizard;
 use crate::ui::components::{
     Mark, OptionLine, RowSize, Tone, alert, glyph, icon_tile, note, option_row,
 };
-use crate::ui::layout::{
-    BLOCK_GAP, PageParts, caption, choice_grid, next_pill, nothing, wizard_pill,
-};
+use crate::ui::layout::{BLOCK_GAP, PageParts, caption, choice_grid, next_pill, nothing};
 
 const TILE: f32 = 48.0;
 const TILE_GLYPH: f32 = 22.0;
@@ -28,8 +25,15 @@ pub struct RegionRow {
 
 pub fn build(wizard: Signal<Wizard>) -> PageParts {
     let regions = keyed(
-        move |runtime| wizard.with(runtime, region_rows),
-        move |cx, rows| {
+        move |runtime| {
+            wizard.with(runtime, |wizard| {
+                (wizard.can_edit_partitions(), region_rows(wizard))
+            })
+        },
+        move |cx, (can_edit, rows)| {
+            if rows.is_empty() && !can_edit {
+                return note(Tone::Info, "Make free space in macOS, then restart the installer. CrownOS leaves existing Mac partitions intact.").boxed();
+            }
             if rows.is_empty() {
                 return note(
                     Tone::Info,
@@ -73,12 +77,7 @@ pub fn build(wizard: Signal<Wizard>) -> PageParts {
         "Pick the free space to install into.",
     )
     .content(content)
-    .leading(wizard_pill(
-        wizard,
-        "Edit partitions",
-        ButtonVariant::Secondary,
-        Wizard::open_editor,
-    ))
+    .leading(crate::ui::layout::edit_partitions_pill(wizard))
     .actions(next_pill(wizard, |wizard| wizard.plan().is_none()))
 }
 

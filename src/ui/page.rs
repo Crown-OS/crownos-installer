@@ -122,9 +122,9 @@ impl Page {
     pub fn first_for(provenance: &Provenance, auto_install: bool, online: bool) -> Self {
         match provenance {
             Provenance::Iso => Self::Intro,
-            Provenance::WindowsInstaller { .. } if !auto_install => Self::Welcome,
-            Provenance::WindowsInstaller { .. } if online => Self::Account,
-            Provenance::WindowsInstaller { .. } => Self::Network,
+            Provenance::Migration { .. } if !auto_install => Self::Welcome,
+            Provenance::Migration { .. } if online => Self::Account,
+            Provenance::Migration { .. } => Self::Network,
         }
     }
 }

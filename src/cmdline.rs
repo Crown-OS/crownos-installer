@@ -1,77 +1,21 @@
-//! The kernel command line the Windows side injected, and what it means.
+//! Locate the Windows or Linux migration handoff after a staged UEFI boot.
 //!
-//! `windows-migration-assistant` creates a one-shot UEFI boot entry whose load
-//! options are an archiso command line with the CrownOS handoff parameters
-//! bolted on:
+//! `crownos.stage=1` identifies the boot protocol. The JSON file contains
+//! its own schema version. A missing file on a staged boot stops the install.
+//! [`oobe_file`](CmdlineArgs::oobe_file) can point to a mount that disappears
+//! when `copytoram=y` succeeds. [`payload::locate`](crate::payload::locate)
+//! can then mount the partition identified by `crownos.stage_partuuid`
+//! and read the relative path from `crownos.oobe`.
 //!
-//! ```text
-//! initrd=\EFI\ArchStage\boot\x86_64\initramfs-linux.img
-//! archisobasedir=EFI/ArchStage
-//! archisodevice=/dev/disk/by-partuuid/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
-//! copytoram=y
-//! cow_spacesize=2048M
-//! crownos.stage=1
-//! crownos.stage_partuuid=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
-//! crownos.oobe=EFI/ArchStage/oobe.json
-//! oobe_file=/run/archiso/bootmnt/EFI/ArchStage/oobe.json
-//! auto_install=true
-//! ```
-//!
-//! The `crownos.*` parameters plus `oobe_file` and `auto_install` are this
-//! module's business. Everything else on the line belongs to archiso's own hooks
-//! and is deliberately ignored.
-//!
-//! # Why there are two ways to name the same file
-//!
-//! [`oobe_file`](CmdlineArgs::oobe_file) is an absolute path under
-//! `/run/archiso/bootmnt`, and that path **stops existing part way through
-//! boot**: `copytoram=y` is on the line (it is what makes reclaiming the staging
-//! partition legal at all), and archiso's `copytoram` hook unmounts `bootmnt`
-//! once the squashfs is in RAM. A boot that got as far as the hook has no
-//! `bootmnt`; a boot that has not yet does. Reading the payload only from there
-//! would work on some machines and not others, which is the worst kind of bug to
-//! ship in a partitioner.
-//!
-//! So the line also carries the two pieces that do not depend on anything being
-//! mounted: [`stage_partuuid`](CmdlineArgs::stage_partuuid), the partition the
-//! payload is on, and [`oobe_relative`](CmdlineArgs::oobe_relative), the path
-//! within it. [`payload::locate`](crate::payload::locate) prefers the fast path
-//! and falls back to mounting the partition itself.
-//!
-//! # Why the command line at all, when there is a JSON file
-//!
-//! Because the installer has to *find* the JSON file. The kernel command line is
-//! the one channel guaranteed to have survived the reboot intact and to be
-//! readable before anything is mounted. So it carries the pointers, and the
-//! payload carries the decisions.
-//!
-//! [`crownos.stage`](CmdlineArgs::stage) is a marker rather than data: it says
-//! "this boot was arranged by the CrownOS Windows installer" and nothing else.
-//! Without it a live ISO booted by hand looks exactly like a staged boot whose
-//! parameters went missing, and those two want very different behaviour — the
-//! first is a user poking around, the second is a bug worth shouting about.
-//!
-//! # What is parsed but not trusted
-//!
-//! [`copytoram`](CmdlineArgs::copytoram) is read for the log and for nothing
-//! else. It is a *request* made before the fact, and a request that silently
-//! failed — a medium too slow, a machine short on RAM — looks identical on the
-//! command line to one that succeeded. Whether the payload is really in RAM is
-//! decided from the mount table; see
-//! [`SystemSnapshot::payload_is_in_ram`](crate::engine::SystemSnapshot::payload_is_in_ram).
-//!
-//! # Parsing is separate from reading `/proc`
-//!
-//! [`parse`] takes a `&str`. [`read`] is the two-line wrapper that hands it the
-//! contents of `/proc/cmdline`. Keeping them apart is what makes the quoting and
-//! precedence rules below testable on a machine that was not booted this way.
+//! The kernel command line cannot authorize disk writes or prove the copy
+//! succeeded. Check the live mount table and ask for confirmation.
 
 use std::path::PathBuf;
 
 /// The parameter naming the handoff payload as an absolute path. Valid only
 /// while the staging medium is still mounted.
 pub const OOBE_FILE: &str = "oobe_file";
-/// The parameter asking the installer not to stop for confirmation.
+/// Accepted for compatibility with old assistants.
 pub const AUTO_INSTALL: &str = "auto_install";
 /// The marker parameter identifying a staged CrownOS boot.
 pub const CROWNOS_STAGE: &str = "crownos.stage";
@@ -100,30 +44,26 @@ pub struct CmdlineArgs {
     ///
     /// The durable half of the handoff. Cross-checked against the payload's own
     /// [`Staging::partuuid`](crate::oobe::Staging::partuuid) — if they disagree,
-    /// the command line and the file came from different runs of the Windows
-    /// installer and neither can be trusted.
+    /// the command line and the file came from different runs of the
+    /// migration assistant and neither can be trusted.
     pub stage_partuuid: Option<String>,
     /// Path from `crownos.oobe=`, relative to the staging partition's root, with
     /// forward slashes.
     pub oobe_relative: Option<String>,
-    /// Whether `auto_install=true` was given.
-    ///
-    /// This is only a *request*. The payload's own
-    /// [`Install::auto_install`](crate::oobe::Install::auto_install) is the
-    /// authoritative copy, and the UI still stops for a password when it has no
-    /// account to work from.
+    /// Legacy request. A migration always needs live confirmation.
     pub auto_install: bool,
     /// Whether `copytoram` was asked for. Diagnostic only — see the module docs.
     pub copytoram: bool,
-    /// The `crownos.stage=` generation, if this boot was staged by the Windows
-    /// installer. Currently always `1`.
+    /// The `crownos.stage=` generation, if present. Currently always `1`.
     pub stage: Option<u32>,
 }
 
 impl CmdlineArgs {
-    /// Whether this boot was arranged by `windows-migration-assistant`.
     pub fn is_staged_boot(&self) -> bool {
         self.stage.is_some()
+            || self.oobe_file.is_some()
+            || self.stage_partuuid.is_some()
+            || self.oobe_relative.is_some()
     }
 
     /// Whether the durable fallback route to the payload is available.
@@ -183,12 +123,7 @@ pub fn parse(cmdline: &str) -> CmdlineArgs {
                     // A bare marker is generation 1 — the only one there has
                     // ever been, and what a human types at the boot prompt.
                     None => Some(1),
-                    // A non-numeric generation is a corrupted line. Reading it
-                    // as 1 would claim knowledge we do not have, so the marker
-                    // is dropped and the installer takes the "hand-booted ISO"
-                    // path, which asks the user everything. That is the
-                    // conservative direction to fail in.
-                    Some(v) => v.parse().ok(),
+                    Some(v) => Some(v.parse().unwrap_or(0)),
                 };
             }
             _ => {}
@@ -445,13 +380,11 @@ pub(crate) mod tests {
         assert_eq!(args.stage, Some(1));
     }
 
-    /// A corrupted generation drops the marker, because "staged by a version we
-    /// cannot name" is not something to act on.
     #[test]
-    fn a_non_numeric_stage_is_not_a_marker() {
+    fn invalid_markers_cannot_switch_to_a_fresh_install() {
         let args = parse("crownos.stage=banana auto_install=true");
-        assert_eq!(args.stage, None);
-        assert!(!args.is_staged_boot());
+        assert_eq!(args.stage, Some(0));
+        assert!(args.is_staged_boot());
     }
 
     /// A staged line whose `oobe_file` is missing is the case the marker exists

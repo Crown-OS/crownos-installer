@@ -239,6 +239,11 @@ fn live_mounts() -> Vec<Mount> {
 
 fn snapshot(disks: Vec<Disk>) -> SystemSnapshot {
     SystemSnapshot {
+        kernel_arguments: String::new(),
+        image: crate::engine::media::Image {
+            platform: install_platform::Platform::X86_64,
+            legacy: true,
+        },
         disks,
         mounts: live_mounts(),
         memory_bytes: MEMORY_BYTES,
@@ -324,6 +329,9 @@ pub fn windows_context_shifted(auto_install: bool, shift: u64) -> Context {
             sectors: 0,
         });
     let oobe = Oobe {
+        host_os: "windows".to_owned(),
+        platform: "x86_64".to_owned(),
+        release_version: "0.1.12".to_owned(),
         schema_version: SCHEMA_VERSION,
         generated_by: "windows-migration-assistant".to_owned(),
         generated_at_unix: 1_794_268_800,
@@ -360,7 +368,7 @@ pub fn windows_context_shifted(auto_install: bool, shift: u64) -> Context {
         locale: Locale::default(),
     };
     Context {
-        provenance: Provenance::WindowsInstaller {
+        provenance: Provenance::Migration {
             oobe: Box::new(oobe),
             source: "/run/archiso/bootmnt/EFI/ArchStage/oobe.json".to_owned(),
         },

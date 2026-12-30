@@ -28,6 +28,9 @@ pub(super) fn payload_context(user: Option<UserAccount>, auto_install: bool) -> 
 
     let oobe = Oobe {
         schema_version: crate::oobe::SCHEMA_VERSION,
+        platform: "x86_64".to_owned(),
+        host_os: "windows".to_owned(),
+        release_version: "0.1.12".to_owned(),
         generated_by: "ui test".to_owned(),
         generated_at_unix: 0,
         install: Install {
@@ -64,7 +67,7 @@ pub(super) fn payload_context(user: Option<UserAccount>, auto_install: bool) -> 
     };
 
     Context {
-        provenance: Provenance::WindowsInstaller {
+        provenance: Provenance::Migration {
             oobe: Box::new(oobe),
             source: "a fixture".to_owned(),
         },
@@ -372,7 +375,7 @@ fn the_editor_returns_to_the_step_it_interrupted() {
 fn every_page_maps_to_a_step_in_both_flows() {
     for provenance in [
         Provenance::Iso,
-        Provenance::WindowsInstaller {
+        Provenance::Migration {
             oobe: Box::new(
                 payload_context(None, false)
                     .oobe()
@@ -739,7 +742,7 @@ fn a_startup_failure_blocks_the_wizard() {
 #[test]
 fn the_payloads_android_choice_reaches_the_plan_until_changed() {
     let mut context = payload_context(None, false);
-    if let Provenance::WindowsInstaller { oobe, .. } = &mut context.provenance {
+    if let Provenance::Migration { oobe, .. } = &mut context.provenance {
         oobe.install.android_apps = AndroidApps::Enabled { google_play: false };
     }
     let mut wizard = Wizard::ready(context, Mode::Commit);
@@ -764,7 +767,7 @@ impl Context {
     /// Test-only: shift the payload's idea of where the free region is, to
     /// exercise the "the disk is not in the state we left it in" refusal.
     fn target_free_start_off_by(&mut self, bytes: u64) {
-        if let Provenance::WindowsInstaller { oobe, .. } = &mut self.provenance {
+        if let Provenance::Migration { oobe, .. } = &mut self.provenance {
             oobe.target.expected_free_start_bytes += bytes;
         }
     }

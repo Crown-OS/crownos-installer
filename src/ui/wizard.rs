@@ -90,6 +90,16 @@ impl Wizard {
         let developer_tools = install
             .map(|install| install.developer_tools)
             .unwrap_or_default();
+        let (windows_apps, gaming, browser, developer_tools) = if context.snapshot.image.is_arm() {
+            (
+                WindowsApps::Disabled,
+                Gaming::Disabled,
+                crate::engine::setup::arm_browser(browser),
+                DeveloperTools::default(),
+            )
+        } else {
+            (windows_apps, gaming, browser, developer_tools)
+        };
         let android_apps = install
             .map(|install| install.android_apps)
             .unwrap_or_default();
@@ -284,7 +294,7 @@ impl Wizard {
         let account = self.form.account(autologin);
 
         self.staged = Some(match &context.provenance {
-            Provenance::WindowsInstaller { oobe, .. } => {
+            Provenance::Migration { oobe, .. } => {
                 let mut oobe = oobe.clone();
                 oobe.install.ai_features = self.ai_level.features();
                 oobe.install.ai_level = Some(self.ai_level);
@@ -486,9 +496,23 @@ impl Wizard {
         self.restage_plan();
     }
 
+    pub fn can_edit_partitions(&self) -> bool {
+        let Some(context) = self.context() else {
+            return false;
+        };
+        if !context.provenance.is_iso() {
+            return context.snapshot.image.legacy;
+        }
+        context.snapshot.image.platform != install_platform::Platform::MacIntel
+            || self.target_disk().is_some_and(Disk::is_blank)
+    }
+
     /// Open the partition editor on the current target disk, remembering the
     /// step to come back to.
     pub fn open_editor(&mut self) {
+        if !self.can_edit_partitions() {
+            return;
+        }
         self.editor.reset_selection();
         self.editor_return = Some(self.page);
         self.page = Page::Partitions;

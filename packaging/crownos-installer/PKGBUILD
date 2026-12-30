@@ -3,7 +3,7 @@
 # Builds the checkout this file lives in, so run makepkg from
 # packaging/crownos-installer/ with the sibling path dependencies checked out
 # next to the repository, as .github/workflows/release.yml does:
-# ../crownos-config and ../crownui (plus whatever those path-depend on).
+# ../crownos-config, ../crownos-install-common and ../crownui (plus whatever those path-depend on).
 # The live profile of crownos-iso ships the launcher, which starts the
 # installer as root, so this package does not install data/*.desktop.
 
@@ -11,7 +11,7 @@ pkgname=crownos-installer
 pkgver=0.3.2
 pkgrel=1
 pkgdesc="The CrownOS installer"
-arch=(x86_64)
+arch=(x86_64 aarch64)
 url="https://github.com/Crown-OS/crownos-installer"
 license=('MIT OR Apache-2.0')
 depends=(

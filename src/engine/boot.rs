@@ -8,6 +8,8 @@
 //!
 //! Every function returns commands and runs nothing.
 
+use install_platform::Architecture;
+
 use super::base::KERNEL;
 use super::exec::Cmd;
 use super::plan::ESP_CROWNOS_DIR;
@@ -17,6 +19,8 @@ use super::plan::ESP_CROWNOS_DIR;
 pub enum EspOrigin {
     /// Formatted by this install: everything on it is CrownOS's.
     Created,
+    /// Apple Startup Manager can start the fallback loader from the new ESP.
+    CreatedOnMac,
     /// Already there, typically Windows': files that exist belong to something
     /// else and are left alone.
     Shared,
@@ -100,7 +104,7 @@ menuentry \"CrownOS\" {{
     options \"{quoted_cmdline}\"
 }}
 
-include {ROLLBACK_CONF}
+include \\EFI\\refind\\{ROLLBACK_CONF}
 "
     )
 }
@@ -145,12 +149,21 @@ pub fn install_bootloader(
             contents: ROLLBACK_CONF_PLACEHOLDER.to_owned(),
         },
     ]);
+    // rEFInd reads the config next to its binary. Both paths use the same
+    // rollback file in EFI/refind, which the updater changes after installation.
+    if origin != EspOrigin::Shared {
+        commands.extend([
+            install_refind_binary(root, &format!("{esp_rel}/{FALLBACK_LOADER}")),
+            Cmd::WriteFile {
+                path: format!("{esp}/EFI/BOOT/{REFIND_CONF}"),
+                contents: refind_conf(kernel_cmdline),
+            },
+        ]);
+    }
     let firmware_entry = firmware_boot_entry(disk, esp_number);
     match origin {
-        EspOrigin::Created => commands.extend([
-            install_refind_binary(root, &format!("{esp_rel}/{FALLBACK_LOADER}")),
-            Cmd::best_effort(firmware_entry),
-        ]),
+        EspOrigin::Created => commands.push(Cmd::best_effort(firmware_entry)),
+        EspOrigin::CreatedOnMac => {}
         EspOrigin::Shared => commands.push(firmware_entry),
     }
     commands.extend([
@@ -231,7 +244,7 @@ pub fn copy_kernel_to_esp(root: &str, esp_rel: &str) -> Cmd {
 /// transaction is the first one snapshotted, and enable the unit that finishes
 /// a rollback. Ends with a command whose output is the on-disk evidence the
 /// ISO's install test reads.
-pub fn prepare_recovery(root: &str, esp_rel: &str) -> Vec<Cmd> {
+pub fn prepare_recovery(root: &str, esp_rel: &str, architecture: Architecture) -> Vec<Cmd> {
     vec![
         Cmd::WriteFile {
             path: format!("{root}{SNAPPER_CONFIGS_FILE}"),
@@ -239,7 +252,11 @@ pub fn prepare_recovery(root: &str, esp_rel: &str) -> Vec<Cmd> {
         },
         Cmd::chroot(root, "snapper", &["--no-dbus", "-c", "root", "get-config"]),
         Cmd::chroot(root, "systemctl", &["enable", RECOVER_FINISH_SERVICE]),
-        Cmd::chroot(root, "sh", &["-c", &verification_script(esp_rel)]),
+        if architecture == Architecture::Aarch64 {
+            Cmd::chroot(root, "test", &["-s", super::arm_boot::UKI])
+        } else {
+            Cmd::chroot(root, "sh", &["-c", &verification_script(esp_rel)])
+        },
     ]
 }
 
@@ -306,7 +323,7 @@ mod tests {
              \x20   options \"root=PARTUUID=x rw\"\n\
              }\n\
              \n\
-             include crownos-rollback.conf\n"
+             include \\EFI\\refind\\crownos-rollback.conf\n"
         );
     }
 
@@ -333,6 +350,17 @@ mod tests {
             assert!(log[rollback].contains(ROLLBACK_CONF_PLACEHOLDER), "{log:?}");
             position(&log, "cat > /mnt/etc/kernel/cmdline");
             position(&log, "cat > /mnt/etc/crownos-root-partuuid");
+        }
+    }
+
+    #[test]
+    fn the_fallback_loader_uses_the_installed_root_and_the_updaters_rollback_file() {
+        for origin in [EspOrigin::Created, EspOrigin::CreatedOnMac] {
+            let commands = bootloader(origin);
+            assert!(commands.iter().any(|command| matches!(
+                command, Cmd::WriteFile { path, contents }
+                if path == "/mnt/efi/EFI/BOOT/refind.conf" && *contents == refind_conf(CMDLINE)
+            )));
         }
     }
 
@@ -388,7 +416,7 @@ mod tests {
 
     #[test]
     fn snapper_is_armed_first_and_the_finish_unit_is_enabled_without_fail() {
-        let commands = prepare_recovery("/mnt", "/efi");
+        let commands = prepare_recovery("/mnt", "/efi", Architecture::X86_64);
         assert!(matches!(&commands[0], Cmd::WriteFile { path, contents }
             if path == "/mnt/etc/conf.d/snapper" && contents == "SNAPPER_CONFIGS=\"root\"\n"));
         assert!(

@@ -2,6 +2,8 @@
 //! The installer only records the choices. The `crownos-setup` runner on the
 //! installed system downloads and sets them up once the system is online.
 
+use install_platform::Architecture;
+
 use crownos_config::system::{self, SETUP_CONFIG_PATH, SetupConfig};
 
 use crate::oobe::{self, Install};
@@ -14,42 +16,48 @@ pub const PACKAGE: &str = "crownos-setup";
 /// The runner, enabled only when the live image ships [`PACKAGE`].
 pub const SERVICE: &str = "crownos-setup.service";
 
-impl From<oobe::Browser> for system::Browser {
-    fn from(browser: oobe::Browser) -> Self {
-        match browser {
-            oobe::Browser::Brave => Self::Brave,
-            oobe::Browser::Chrome => Self::Chrome,
-            oobe::Browser::Chromium => Self::Chromium,
-            oobe::Browser::Firefox => Self::Firefox,
-        }
+pub fn browser(choice: oobe::Browser) -> system::Browser {
+    match choice {
+        oobe::Browser::Brave => system::Browser::Brave,
+        oobe::Browser::Chrome => system::Browser::Chrome,
+        oobe::Browser::Chromium => system::Browser::Chromium,
+        oobe::Browser::Firefox => system::Browser::Firefox,
     }
 }
 
-impl From<oobe::DeveloperTools> for system::DeveloperTools {
-    fn from(tools: oobe::DeveloperTools) -> Self {
-        Self {
-            claude_code: tools.claude_code,
-            codex: tools.codex,
-            cursor: tools.cursor,
-        }
+pub fn tools(choice: oobe::DeveloperTools) -> system::DeveloperTools {
+    system::DeveloperTools {
+        claude_code: choice.claude_code,
+        codex: choice.codex,
+        cursor: choice.cursor,
     }
 }
 
-impl From<system::DeveloperTools> for oobe::DeveloperTools {
-    fn from(tools: system::DeveloperTools) -> Self {
-        Self {
-            claude_code: tools.claude_code,
-            codex: tools.codex,
-            cursor: tools.cursor,
-        }
+pub fn choices(tools: system::DeveloperTools) -> oobe::DeveloperTools {
+    oobe::DeveloperTools {
+        claude_code: tools.claude_code,
+        codex: tools.codex,
+        cursor: tools.cursor,
     }
 }
 
-/// The choices of `install`, in the shape the installed system reads.
-pub fn setup_config(install: &Install) -> SetupConfig {
+pub fn arm_browser(browser: oobe::Browser) -> oobe::Browser {
+    match browser {
+        oobe::Browser::Firefox | oobe::Browser::Chromium => browser,
+        _ => oobe::Browser::Firefox,
+    }
+}
+
+pub fn setup_config(install: &Install, architecture: Architecture) -> SetupConfig {
+    if architecture == Architecture::Aarch64 {
+        return SetupConfig {
+            browser: browser(arm_browser(install.browser)),
+            developer_tools: system::DeveloperTools::default(),
+        };
+    }
     SetupConfig {
-        browser: install.browser.into(),
-        developer_tools: install.developer_tools.into(),
+        browser: browser(install.browser),
+        developer_tools: tools(install.developer_tools),
     }
 }
 
@@ -86,8 +94,8 @@ mod tests {
             ..oobe::DeveloperTools::default()
         };
         let config = SetupConfig {
-            browser: oobe::Browser::Chrome.into(),
-            developer_tools: developer_tools.into(),
+            browser: browser(oobe::Browser::Chrome),
+            developer_tools: tools(developer_tools),
         };
         assert_eq!(config.browser, system::Browser::Chrome);
         assert!(config.developer_tools.cursor);
@@ -99,8 +107,8 @@ mod tests {
         for tool in system::DeveloperTool::ALL {
             let mut tools = system::DeveloperTools::default();
             tools.set(tool, true);
-            let payload = oobe::DeveloperTools::from(tools);
-            assert_eq!(system::DeveloperTools::from(payload), tools, "{tool}");
+            let payload = choices(tools);
+            assert_eq!(super::tools(payload), tools, "{tool}");
         }
     }
 }
