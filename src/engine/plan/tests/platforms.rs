@@ -76,7 +76,7 @@ fn each_linux_and_windows_migration_uses_its_own_esp() -> anyhow::Result<()> {
             for required in [
                 "crownos-base",
                 &format!("crownos-platform-{id}"),
-                &format!("https://repo.crownos.org/{id}/v0.1.12/$arch"),
+                &format!("https://download.crownos.org/repo/{id}/v0.1.12/$arch"),
             ] {
                 assert!(log.contains(required), "missing {required}");
             }

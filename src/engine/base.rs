@@ -11,6 +11,7 @@ use super::repos;
 
 /// Where CrownOS packages are published.
 pub const REPO_URL: &str = "https://repo.crownos.org";
+const PLATFORM_REPO_URL: &str = "https://download.crownos.org/repo";
 
 /// The repository signing key, as the live image ships it.
 pub const REPO_KEY_LIVE_PATH: &str = "/usr/share/crownos/crownos-archive-keyring.asc";
@@ -189,6 +190,11 @@ pub fn configure_repositories(root: &str, arm: bool) -> Cmd {
 /// `pacman -Syu` therefore never skips a release; crownos-updated moves the
 /// pin one release at a time.
 pub fn add_crownos_repository(root: &str, channel: &str) -> Vec<Cmd> {
+    let repository = if channel.contains('/') {
+        PLATFORM_REPO_URL
+    } else {
+        REPO_URL
+    };
     vec![
         Cmd::run(
             "install",
@@ -206,7 +212,7 @@ pub fn add_crownos_repository(root: &str, channel: &str) -> Vec<Cmd> {
                 "\\n%s\\n%s\\n%s\\n".to_owned(),
                 "[crownos]".to_owned(),
                 "SigLevel = Required DatabaseOptional".to_owned(),
-                format!("Server = {REPO_URL}/{channel}/$arch"),
+                format!("Server = {repository}/{channel}/$arch"),
             ],
             path: format!("{root}/etc/pacman.conf"),
             filter: None,
