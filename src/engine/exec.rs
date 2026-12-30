@@ -742,7 +742,10 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
         Step::PrepareRecovery { root, esp_rel, .. } => {
             let mut commands = boot::prepare_recovery(root, esp_rel, arm);
             if arm {
-                commands.push(arm_boot::firmware_entry(&plan.disk, plan.esp.number));
+                commands.push(Cmd::best_effort(arm_boot::firmware_entry(
+                    &plan.disk,
+                    plan.esp.number,
+                )));
             }
             commands
         }

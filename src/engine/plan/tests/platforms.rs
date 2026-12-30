@@ -119,7 +119,16 @@ fn verify_arm(log: &str) {
         assert!(log.contains(expected), "ARM command missing {expected}");
     }
     assert!(log.matches("/usr/bin/crownos-esp-kernel install").count() >= 2);
-    assert!(log.find("test -s /efi/EFI/Linux/crownos.efi") < log.find("efibootmgr --create"));
+    let (before, entry) = log
+        .split_once("efibootmgr --create")
+        .unwrap_or_else(|| panic!("missing firmware entry in {log}"));
+    assert!(before.contains("test -s /efi/EFI/Linux/crownos.efi"));
+    assert!(
+        entry
+            .lines()
+            .next()
+            .is_some_and(|line| line.ends_with("# allowed to fail"))
+    );
     for forbidden in [
         TYPE_LINUX_ROOT_X86_64,
         "refind",

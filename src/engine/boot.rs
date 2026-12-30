@@ -102,7 +102,7 @@ menuentry \"CrownOS\" {{
     options \"{quoted_cmdline}\"
 }}
 
-include {ROLLBACK_CONF}
+include \\EFI\\refind\\{ROLLBACK_CONF}
 "
     )
 }
@@ -147,18 +147,21 @@ pub fn install_bootloader(
             contents: ROLLBACK_CONF_PLACEHOLDER.to_owned(),
         },
     ]);
+    // rEFInd reads the config next to its binary. Both paths use the same
+    // rollback file in EFI/refind, which the updater changes after installation.
+    if origin != EspOrigin::Shared {
+        commands.extend([
+            install_refind_binary(root, &format!("{esp_rel}/{FALLBACK_LOADER}")),
+            Cmd::WriteFile {
+                path: format!("{esp}/EFI/BOOT/{REFIND_CONF}"),
+                contents: refind_conf(kernel_cmdline),
+            },
+        ]);
+    }
     let firmware_entry = firmware_boot_entry(disk, esp_number);
     match origin {
-        EspOrigin::Created => commands.extend([
-            install_refind_binary(root, &format!("{esp_rel}/{FALLBACK_LOADER}")),
-            Cmd::best_effort(firmware_entry),
-        ]),
-        EspOrigin::CreatedOnMac => {
-            commands.push(install_refind_binary(
-                root,
-                &format!("{esp_rel}/{FALLBACK_LOADER}"),
-            ));
-        }
+        EspOrigin::Created => commands.push(Cmd::best_effort(firmware_entry)),
+        EspOrigin::CreatedOnMac => {}
         EspOrigin::Shared => commands.push(firmware_entry),
     }
     commands.extend([
@@ -318,7 +321,7 @@ mod tests {
              \x20   options \"root=PARTUUID=x rw\"\n\
              }\n\
              \n\
-             include crownos-rollback.conf\n"
+             include \\EFI\\refind\\crownos-rollback.conf\n"
         );
     }
 
@@ -345,6 +348,17 @@ mod tests {
             assert!(log[rollback].contains(ROLLBACK_CONF_PLACEHOLDER), "{log:?}");
             position(&log, "cat > /mnt/etc/kernel/cmdline");
             position(&log, "cat > /mnt/etc/crownos-root-partuuid");
+        }
+    }
+
+    #[test]
+    fn the_fallback_loader_uses_the_installed_root_and_the_updaters_rollback_file() {
+        for origin in [EspOrigin::Created, EspOrigin::CreatedOnMac] {
+            let commands = bootloader(origin);
+            assert!(commands.iter().any(|command| matches!(
+                command, Cmd::WriteFile { path, contents }
+                if path == "/mnt/efi/EFI/BOOT/refind.conf" && *contents == refind_conf(CMDLINE)
+            )));
         }
     }
 
