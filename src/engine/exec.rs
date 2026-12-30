@@ -553,6 +553,7 @@ fn run_with_stdin(program: &str, args: &[String], input: &str) -> Result<String>
 /// Deliberately a free function of `(plan, secrets, step)` with no state of its
 /// own, so a test can ask "what would this step do?" without an executor.
 pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
+    let architecture = plan.approved.image.architecture();
     let arm = plan.approved.image.is_arm();
     match step {
         // Expanded by the module that owns the operation, not here. `disks` has
@@ -644,7 +645,9 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
             commands
         }
 
-        Step::InstallOnlinePackages { root, packages } => online::commands(root, packages, arm),
+        Step::InstallOnlinePackages { root, packages } => {
+            online::commands(root, packages, architecture)
+        }
 
         Step::ConfigureAi { root, setup } => setup.commands(root),
 
@@ -655,7 +658,7 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
         Step::ConfigureAndroid { root, google_play } => android::commands(root, *google_play),
 
         Step::ConfigureRepositories { root } => {
-            vec![base::configure_repositories(root, arm)]
+            vec![base::configure_repositories(root, architecture)]
         }
 
         Step::AddCrownosRepository { root, channel } => base::add_crownos_repository(root, channel),
@@ -740,7 +743,7 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
         Step::InstallKernel { root, esp_rel, .. } => boot::install_kernel(root, esp_rel),
 
         Step::PrepareRecovery { root, esp_rel, .. } => {
-            let mut commands = boot::prepare_recovery(root, esp_rel, arm);
+            let mut commands = boot::prepare_recovery(root, esp_rel, architecture);
             if arm {
                 commands.push(Cmd::best_effort(arm_boot::firmware_entry(
                     &plan.disk,

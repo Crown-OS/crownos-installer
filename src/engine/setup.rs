@@ -2,6 +2,8 @@
 //! The installer only records the choices. The `crownos-setup` runner on the
 //! installed system downloads and sets them up once the system is online.
 
+use install_platform::Architecture;
+
 use crownos_config::system::{self, SETUP_CONFIG_PATH, SetupConfig};
 
 use crate::oobe::{self, Install};
@@ -46,8 +48,8 @@ pub fn arm_browser(browser: oobe::Browser) -> oobe::Browser {
     }
 }
 
-pub fn setup_config(install: &Install, arm: bool) -> SetupConfig {
-    if arm {
+pub fn setup_config(install: &Install, architecture: Architecture) -> SetupConfig {
+    if architecture == Architecture::Aarch64 {
         return SetupConfig {
             browser: browser(arm_browser(install.browser)),
             developer_tools: system::DeveloperTools::default(),

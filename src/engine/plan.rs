@@ -33,7 +33,7 @@ use super::btrfs;
 use super::graphics::{self, GraphicsPlan};
 use super::probe::{Disk, Gap, Partition, SystemSnapshot};
 use super::setup;
-use install_platform::Platform;
+use install_platform::{Architecture, Platform};
 
 // --- MARK: Constants ---
 
@@ -792,9 +792,11 @@ pub enum Role {
 }
 
 impl Role {
-    fn gpt_type_and_name(self, arm: bool) -> (&'static str, &'static str) {
+    fn gpt_type_and_name(self, architecture: Architecture) -> (&'static str, &'static str) {
         match self {
-            Self::Root if arm => (TYPE_LINUX_ROOT_ARM64, ROOT_PARTLABEL),
+            Self::Root if architecture == Architecture::Aarch64 => {
+                (TYPE_LINUX_ROOT_ARM64, ROOT_PARTLABEL)
+            }
             Self::Root => (TYPE_LINUX_ROOT_X86_64, ROOT_PARTLABEL),
             Self::Swap => (TYPE_LINUX_SWAP, SWAP_PARTLABEL),
             Self::Boot => (TYPE_EFI_SYSTEM, BOOT_PARTLABEL),
@@ -1610,7 +1612,7 @@ fn build_steps(
             .in_creation_order()
             .into_iter()
             .map(|(partition, role)| {
-                let (type_guid, name) = role.gpt_type_and_name(snapshot.image.is_arm());
+                let (type_guid, name) = role.gpt_type_and_name(snapshot.image.architecture());
                 Step::CreatePartition {
                     disk: disk.path.clone(),
                     partition: partition.clone(),
@@ -1721,7 +1723,7 @@ fn system_steps(
         _ => None,
     };
     let mut packages = base::packages(
-        arm,
+        snapshot.image.architecture(),
         &snapshot.install_base_packages,
         snapshot.published_packages.as_deref().unwrap_or_default(),
         &snapshot.published_online,
@@ -1832,7 +1834,7 @@ fn system_steps(
     if setup_shipped {
         steps.push(Step::ConfigureSetup {
             root: root.clone(),
-            config: setup::setup_config(settings.install, arm),
+            config: setup::setup_config(settings.install, snapshot.image.architecture()),
         });
     }
     let windows_apps = (!arm && settings.install.windows_apps == WindowsApps::Enabled)

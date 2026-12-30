@@ -1,7 +1,7 @@
 //! Match the live kernel, image identity, and the computer before planning any writes.
 
 use anyhow::{Context, Result, ensure};
-use install_platform::{Platform, SNAPDRAGON_KERNEL_ARGUMENTS};
+use install_platform::{Architecture, Platform, SNAPDRAGON_KERNEL_ARGUMENTS};
 use toml_edit::DocumentMut;
 
 use super::probe::System;
@@ -20,8 +20,17 @@ pub struct Image {
 }
 
 impl Image {
+    pub fn architecture(self) -> Architecture {
+        match self.platform {
+            Platform::X86_64 | Platform::MacIntel => Architecture::X86_64,
+            Platform::Arm64 | Platform::Snapdragon | Platform::AppleSilicon => {
+                Architecture::Aarch64
+            }
+        }
+    }
+
     pub fn is_arm(self) -> bool {
-        matches!(self.platform, Platform::Arm64 | Platform::Snapdragon)
+        self.architecture() == Architecture::Aarch64
     }
 
     pub fn kernel_arguments(self, system: &dyn System) -> Result<String> {
